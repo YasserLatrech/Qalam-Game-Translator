@@ -203,6 +203,7 @@ export interface QalamIpcBridge {
   translateNow: () => Promise<ApiResponse<DialogueTranslation | null>>;
   toggleAutoWatch: () => Promise<ApiResponse<boolean>>;
   openRegionSelector: () => Promise<ApiResponse<boolean>>;
+  getSelectorBackdrop: () => Promise<string | null>;
   submitRegionSelection: (region: CaptureRegion | null) => Promise<ApiResponse<CaptureRegion | null>>;
   toggleOverlayLock: () => Promise<ApiResponse<boolean>>;
   toggleOverlayVisibility: () => Promise<ApiResponse<boolean>>;

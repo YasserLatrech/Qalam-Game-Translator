@@ -30,6 +30,9 @@ export class WindowManager {
   private overlayWindow: BrowserWindow | null = null;
   private selectorWindow: BrowserWindow | null = null;
   private deckHiddenForSelector = false;
+  private overlayHiddenForSelector = false;
+  private openingSelector = false;
+  private selectorBackdropDataUrl: string | null = null;
   private currentUiZoom = 1.25;
   private readonly preloadPath: string;
   private readonly iconPath: string | undefined;
@@ -38,10 +41,15 @@ export class WindowManager {
     preloadPath: string,
     iconPath: string | undefined,
     private readonly onOverlayBoundsChanged: (bounds: OverlayBounds) => void,
-    private readonly onDeckClosed: () => void
+    private readonly onDeckClosed: () => void,
+    private readonly captureBackdropFn?: (display: Electron.Display) => Promise<string | null>
   ) {
     this.preloadPath = preloadPath;
     this.iconPath = iconPath;
+  }
+
+  public getSelectorBackdropDataUrl(): string | null {
+    return this.selectorBackdropDataUrl;
   }
 
   public createControlDeckWindow(_initialZoom?: number): BrowserWindow {
@@ -160,6 +168,7 @@ export class WindowManager {
         minWidth: 340,
         minHeight: 110,
         transparent: true,
+        backgroundColor: '#00000000',
         frame: false,
         hasShadow: false,
         skipTaskbar: true,
@@ -226,82 +235,162 @@ export class WindowManager {
     }
   }
 
-  public openRegionSelectorWindow(): BrowserWindow {
+  public async openRegionSelectorWindow(): Promise<BrowserWindow | null> {
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
       this.selectorWindow.focus();
       return this.selectorWindow;
     }
-
-    // Hide ControlDeck while drawing capture box so the gamer sees the game screen unobstructed
-    if (
-      this.deckWindow &&
-      !this.deckWindow.isDestroyed() &&
-      this.deckWindow.isVisible() &&
-      !this.deckWindow.isMinimized()
-    ) {
-      this.deckHiddenForSelector = true;
-      this.deckWindow.hide();
+    if (this.openingSelector) {
+      return null;
     }
+    this.openingSelector = true;
 
-    const cursorPt = screen.getCursorScreenPoint();
-    const targetDisplay = screen.getDisplayNearestPoint(cursorPt);
-    const { x, y, width, height } = targetDisplay.bounds;
+    try {
+      const cursorPt = screen.getCursorScreenPoint();
+      const targetDisplay = screen.getDisplayNearestPoint(cursorPt);
+      const { x, y, width, height } = targetDisplay.bounds;
+      // 1px shy of 100% monitor height prevents Windows 10/11 DWM from promoting the borderless
+      // window into opaque DirectFlip fullscreen mode and disabling per-pixel alpha transparency!
+      const selectorHeight = Math.max(200, height - 1);
 
-    const win = new BrowserWindow({
-      x,
-      y,
-      width,
-      height,
-      transparent: true,
-      frame: false,
-      fullscreen: false,
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      resizable: false,
-      movable: false,
-      hasShadow: false,
-      webPreferences: {
-        preload: this.preloadPath,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false
+      let didCloakAnyWindow = false;
+
+      // Cloak ControlDeck instantly (opacity 0 + hide) so the gamer sees the unobstructed game screen
+      if (
+        this.deckWindow &&
+        !this.deckWindow.isDestroyed() &&
+        this.deckWindow.isVisible() &&
+        !this.deckWindow.isMinimized()
+      ) {
+        this.deckHiddenForSelector = true;
+        this.deckWindow.setOpacity(0);
+        this.deckWindow.hide();
+        didCloakAnyWindow = true;
       }
-    });
 
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setBounds({ x, y, width, height });
-
-    const query = new URLSearchParams({
-      displayId: String(targetDisplay.id),
-      boundsX: String(x),
-      boundsY: String(y),
-      scaleFactor: String(targetDisplay.scaleFactor || 1)
-    }).toString();
-
-    loadRoute(win, `selector?${query}`);
-
-    win.on('closed', () => {
-      this.selectorWindow = null;
-      if (this.deckHiddenForSelector && this.deckWindow && !this.deckWindow.isDestroyed()) {
-        this.deckHiddenForSelector = false;
-        this.deckWindow.show();
+      // Temporarily hide the floating subtitle HUD so it doesn't cover the dialogue box during selection
+      if (
+        this.overlayWindow &&
+        !this.overlayWindow.isDestroyed() &&
+        this.overlayWindow.isVisible()
+      ) {
+        this.overlayHiddenForSelector = true;
+        this.overlayWindow.hide();
+        didCloakAnyWindow = true;
       }
-    });
 
-    this.selectorWindow = win;
-    return win;
+      if (didCloakAnyWindow) {
+        await new Promise((resolve) => setTimeout(resolve, 85));
+      }
+
+      // Grab a crisp Snipping-Tool style snapshot of the unobstructed screen as a guaranteed backdrop
+      this.selectorBackdropDataUrl = this.captureBackdropFn
+        ? await this.captureBackdropFn(targetDisplay)
+        : null;
+
+      const win = new BrowserWindow({
+        x,
+        y,
+        width,
+        height: selectorHeight,
+        transparent: true,
+        backgroundColor: '#00000000',
+        frame: false,
+        fullscreen: false,
+        fullscreenable: false,
+        maximizable: false,
+        minimizable: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        movable: false,
+        hasShadow: false,
+        show: false,
+        webPreferences: {
+          preload: this.preloadPath,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          spellcheck: false
+        }
+      });
+
+      win.on('will-resize', (e) => {
+        e.preventDefault();
+      });
+
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setBounds({ x, y, width, height: selectorHeight });
+
+      const query = new URLSearchParams({
+        displayId: String(targetDisplay.id),
+        boundsX: String(x),
+        boundsY: String(y),
+        boundsWidth: String(width),
+        boundsHeight: String(height),
+        scaleFactor: String(targetDisplay.scaleFactor || 1)
+      }).toString();
+
+      loadRoute(win, `selector?${query}`);
+
+      let shown = false;
+      const revealSelector = () => {
+        if (!shown && !win.isDestroyed()) {
+          shown = true;
+          win.show();
+          win.focus();
+        }
+      };
+      win.once('ready-to-show', revealSelector);
+      setTimeout(revealSelector, 220);
+
+      win.on('closed', () => {
+        this.selectorWindow = null;
+        this.selectorBackdropDataUrl = null;
+        if (
+          this.overlayHiddenForSelector &&
+          this.overlayWindow &&
+          !this.overlayWindow.isDestroyed()
+        ) {
+          this.overlayHiddenForSelector = false;
+          this.overlayWindow.showInactive();
+        }
+        if (this.deckHiddenForSelector && this.deckWindow && !this.deckWindow.isDestroyed()) {
+          this.deckHiddenForSelector = false;
+          this.deckWindow.setOpacity(1);
+          this.deckWindow.show();
+        }
+      });
+
+      this.selectorWindow = win;
+      return win;
+    } finally {
+      this.openingSelector = false;
+    }
   }
 
   public closeRegionSelectorWindow(didSelectRegion = false): void {
     const shouldHandleDeck = this.deckHiddenForSelector;
+    const shouldRestoreOverlay = this.overlayHiddenForSelector;
     this.deckHiddenForSelector = false;
+    this.overlayHiddenForSelector = false;
+    this.selectorBackdropDataUrl = null;
 
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
       this.selectorWindow.close();
       this.selectorWindow = null;
     }
 
+    if (
+      !didSelectRegion &&
+      shouldRestoreOverlay &&
+      this.overlayWindow &&
+      !this.overlayWindow.isDestroyed()
+    ) {
+      this.overlayWindow.showInactive();
+    }
+
     if (shouldHandleDeck && this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.setOpacity(1);
       if (didSelectRegion) {
         // Keep Qalam in taskbar and leave the game unobstructed for live HUD play
         this.deckWindow.showInactive();

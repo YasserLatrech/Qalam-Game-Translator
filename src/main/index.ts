@@ -32,12 +32,8 @@ app.commandLine.appendSwitch(
 );
 // Allow instant TTS playback in ControlDeck even when triggered via global hotkeys while minimized.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-// Keep RAM & background CPU footprint ultra-light alongside heavy PC games
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
-app.commandLine.appendSwitch('renderer-process-limit', '1');
-app.commandLine.appendSwitch('process-per-site');
-app.commandLine.appendSwitch('disable-site-isolation-trials');
-app.commandLine.appendSwitch('disable-software-rasterizer');
+// Keep V8 heap & disk cache compact while preserving separate DirectComposition swapchains for transparent HUD windows!
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=160');
 app.commandLine.appendSwitch('disk-cache-size', '2097152');
 
 // Ensure single desktop app instance: opening Qalam.exe a second time focuses the existing window.
@@ -168,7 +164,7 @@ function refreshTrayMenu(): void {
     {
       label: `تحديد مكان الحوار (${hk.selectRegion})`,
       click: () => {
-        windowManager?.openRegionSelectorWindow();
+        void windowManager?.openRegionSelectorWindow();
       }
     },
     {
@@ -262,7 +258,7 @@ function registerGlobalHotkeys(settings: AppSettings): void {
   });
 
   tryReg(settings.hotkeys.selectRegion, () => {
-    windowManager?.openRegionSelectorWindow();
+    void windowManager?.openRegionSelectorWindow();
   });
 
   tryReg(settings.hotkeys.toggleOverlayLock, () => {
@@ -360,13 +356,17 @@ function wireIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('qalam:open-region-selector', (): ApiResponse<boolean> => {
+  ipcMain.handle('qalam:open-region-selector', async (): Promise<ApiResponse<boolean>> => {
     try {
-      windowManager?.openRegionSelectorWindow();
+      await windowManager?.openRegionSelectorWindow();
       return { success: true, data: true };
     } catch (err) {
       return { success: false, error: toErrorResponse(err) };
     }
+  });
+
+  ipcMain.handle('qalam:get-selector-backdrop', (): string | null => {
+    return windowManager?.getSelectorBackdropDataUrl() ?? null;
   });
 
   ipcMain.handle(
@@ -508,7 +508,8 @@ async function bootstrap(): Promise<void> {
     },
     () => {
       app.quit();
-    }
+    },
+    (display) => screenCapture!.captureDisplayBackdropDataUrl(display)
   );
 
   service.subscribe((snapshot) => {

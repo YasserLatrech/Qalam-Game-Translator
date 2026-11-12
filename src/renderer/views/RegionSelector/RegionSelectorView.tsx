@@ -7,12 +7,16 @@ interface DragPoint {
   y: number;
 }
 
-function parseDisplayMeta(): {
+interface DisplayMeta {
   displayId: number;
   boundsX: number;
   boundsY: number;
+  boundsWidth: number;
+  boundsHeight: number;
   scaleFactor: number;
-} {
+}
+
+function parseDisplayMeta(): DisplayMeta {
   const hash = window.location.hash;
   const qIndex = hash.indexOf('?');
   const params = new URLSearchParams(qIndex !== -1 ? hash.slice(qIndex + 1) : '');
@@ -20,6 +24,8 @@ function parseDisplayMeta(): {
     displayId: Number(params.get('displayId') ?? '0'),
     boundsX: Number(params.get('boundsX') ?? '0'),
     boundsY: Number(params.get('boundsY') ?? '0'),
+    boundsWidth: Number(params.get('boundsWidth') ?? String(window.innerWidth || 1920)),
+    boundsHeight: Number(params.get('boundsHeight') ?? String(window.innerHeight || 1080)),
     scaleFactor: Number(params.get('scaleFactor') ?? '1')
   };
 }
@@ -27,12 +33,23 @@ function parseDisplayMeta(): {
 export const RegionSelectorView: React.FC = () => {
   const [startPt, setStartPt] = useState<DragPoint | null>(null);
   const [currentPt, setCurrentPt] = useState<DragPoint | null>(null);
-  const [meta] = useState(parseDisplayMeta);
+  const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
+  const [meta] = useState<DisplayMeta>(parseDisplayMeta);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
     document.body.style.overflow = 'hidden';
+
+    let active = true;
+    void window.qalamApi
+      .getSelectorBackdrop()
+      .then((url) => {
+        if (active && url) {
+          setBackdropUrl(url);
+        }
+      })
+      .catch(() => undefined);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -40,7 +57,10 @@ export const RegionSelectorView: React.FC = () => {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   const rect =
@@ -96,9 +116,23 @@ export const RegionSelectorView: React.FC = () => {
         position: 'fixed',
         inset: 0,
         cursor: 'crosshair',
-        background: rect ? 'transparent' : 'rgba(6, 8, 12, 0.46)'
+        backgroundColor: 'transparent',
+        backgroundImage: backdropUrl ? `url("${backdropUrl}")` : 'none',
+        backgroundPosition: '0 0',
+        backgroundSize: `${meta.boundsWidth}px ${meta.boundsHeight}px`,
+        backgroundRepeat: 'no-repeat'
       }}
     >
+      {/* Subtle Dim Mask before dragging (spotlight boxShadow handles dimming while dragging) */}
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          pointerEvents: 'none',
+          background: rect ? 'transparent' : 'rgba(6, 8, 12, 0.38)'
+        }}
+      />
+
       {/* Top Floating Tactical Instruction Banner */}
       <div
         dir="rtl"
@@ -119,12 +153,30 @@ export const RegionSelectorView: React.FC = () => {
           color: '#F3F4F6',
           fontSize: '16.5px',
           fontWeight: 600,
+          lineHeight: 1.5,
           pointerEvents: 'none'
         }}
       >
         <Crosshair size={20} color="#34D399" />
         <span>اسحب بالماوس حول صندوق حوار اللعبة لتحديده</span>
-        <span className="kbd-badge">Esc للإلغاء</span>
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '7px',
+            marginRight: '6px',
+            paddingRight: '12px',
+            borderRight: '1px solid rgba(255, 255, 255, 0.16)',
+            color: '#A6ACB8',
+            fontSize: '14.5px',
+            fontWeight: 500
+          }}
+        >
+          <span className="kbd-badge" style={{ color: '#F3F4F6', fontWeight: 600 }}>
+            Esc
+          </span>
+          <span>للإلغاء</span>
+        </span>
       </div>
 
       {/* Cutout Spotlight Selection Box */}
@@ -137,21 +189,22 @@ export const RegionSelectorView: React.FC = () => {
             width: `${rect.width}px`,
             height: `${rect.height}px`,
             border: '2px solid #FFB020',
-            boxShadow: '0 0 0 9999px rgba(6, 8, 12, 0.52)',
-            pointerEvents: 'none'
+            boxShadow: '0 0 0 9999px rgba(6, 8, 12, 0.50)',
+            pointerEvents: 'none',
+            zIndex: 10
           }}
         >
           <div
             className="mono-ltr"
             style={{
               position: 'absolute',
-              top: '-28px',
+              top: rect.top < 36 ? '6px' : '-28px',
               left: 0,
               padding: '3px 8px',
               borderRadius: '4px',
               background: '#FFB020',
               color: '#0B0C0E',
-              fontSize: '11px',
+              fontSize: '11.5px',
               fontWeight: 700
             }}
           >

@@ -25,6 +25,9 @@ const bridge: QalamIpcBridge = {
   openRegionSelector: () =>
     ipcRenderer.invoke('qalam:open-region-selector') as Promise<ApiResponse<boolean>>,
 
+  getSelectorBackdrop: () =>
+    ipcRenderer.invoke('qalam:get-selector-backdrop') as Promise<string | null>,
+
   submitRegionSelection: (region: CaptureRegion | null) =>
     ipcRenderer.invoke('qalam:submit-region', region) as Promise<
       ApiResponse<CaptureRegion | null>

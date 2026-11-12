@@ -67,8 +67,26 @@ const AppRouter: React.FC = () => {
   return <ControlDeckView snapshot={snapshot} />;
 };
 
+const initialHash = window.location.hash.replace(/^#/, '');
+const isTransparentSurface =
+  initialHash.startsWith('overlay') || initialHash.startsWith('selector');
+
+// Apply surface transparency synchronously BEFORE first React paint so Chromium's
+// DirectComposition swapchain initializes with alpha=0 from frame 1.
+if (isTransparentSurface) {
+  document.documentElement.style.background = 'transparent';
+  document.body.style.background = 'transparent';
+  document.body.style.overflow = 'hidden';
+} else {
+  document.documentElement.style.background = '#101114';
+  document.body.style.background = '#101114';
+}
+
 const rootEl = document.getElementById('root');
 if (rootEl) {
+  if (isTransparentSurface) {
+    rootEl.style.background = 'transparent';
+  }
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
       <AppRouter />

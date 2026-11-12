@@ -51,6 +51,62 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     this.beforeCaptureHook = hook;
   }
 
+  /**
+   * Captures a full-display JPEG snapshot for the Snipping-Tool style Region Selector backdrop.
+   * Ensures the user always sees their unobstructed game/desktop clearly while dragging the box,
+   * even on GPUs, virtual display adapters, or Windows setups where DWM transparency is disabled.
+   */
+  public async captureDisplayBackdropDataUrl(targetDisplay: Display): Promise<string | null> {
+    const scale = targetDisplay.scaleFactor || 1;
+    const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
+    const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
+
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: physWidth, height: physHeight },
+        fetchWindowIcons: false
+      });
+
+      const matchedSource =
+        sources.find((s) => s.display_id === String(targetDisplay.id)) ?? sources[0];
+      if (matchedSource) {
+        const fullImg = matchedSource.thumbnail;
+        const fullSize = fullImg.getSize();
+        if (fullSize.width > 0 && fullSize.height > 0 && !fullImg.isEmpty()) {
+          const bmp = fullImg.toBitmap();
+          const rgbaView = new Uint8Array(bmp.buffer, bmp.byteOffset, bmp.byteLength);
+          if (!isBitmapCompletelyBlank(rgbaView)) {
+            return `data:image/jpeg;base64,${fullImg.toJPEG(85).toString('base64')}`;
+          }
+        }
+      }
+    } catch {
+      // Fall through to native GDI screen capture
+    }
+
+    if (this.nativeGdiFallback) {
+      try {
+        const absX = Math.round(targetDisplay.bounds.x * scale);
+        const absY = Math.round(targetDisplay.bounds.y * scale);
+        const pngBuf = await this.nativeGdiFallback(absX, absY, physWidth, physHeight);
+        const gdiImg = nativeImage.createFromBuffer(pngBuf);
+        const gdiSize = gdiImg.getSize();
+        if (gdiSize.width > 0 && gdiSize.height > 0 && !gdiImg.isEmpty()) {
+          const bmp = gdiImg.toBitmap();
+          const rgbaView = new Uint8Array(bmp.buffer, bmp.byteOffset, bmp.byteLength);
+          if (!isBitmapCompletelyBlank(rgbaView)) {
+            return `data:image/jpeg;base64,${gdiImg.toJPEG(85).toString('base64')}`;
+          }
+        }
+      } catch {
+        // Fall back to pure live DWM window transparency
+      }
+    }
+
+    return null;
+  }
+
   private resolveDisplay(region: CaptureRegion | null): Display {
     if (region) {
       const found = screen.getAllDisplays().find((d) => d.id === region.displayId);
