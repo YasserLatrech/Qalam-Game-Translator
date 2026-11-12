@@ -32,26 +32,25 @@ export class WindowManager {
   private deckHiddenForSelector = false;
   private currentUiZoom = 1.25;
   private readonly preloadPath: string;
+  private readonly iconPath: string | undefined;
 
   constructor(
     preloadPath: string,
+    iconPath: string | undefined,
     private readonly onOverlayBoundsChanged: (bounds: OverlayBounds) => void,
     private readonly onDeckClosed: () => void
   ) {
     this.preloadPath = preloadPath;
+    this.iconPath = iconPath;
   }
 
-  public createControlDeckWindow(initialZoom?: number): BrowserWindow {
-    if (initialZoom !== undefined) {
-      this.currentUiZoom = clampZoom(initialZoom);
-    }
-
+  public createControlDeckWindow(_initialZoom?: number): BrowserWindow {
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
       if (this.deckWindow.isMinimized()) {
         this.deckWindow.restore();
       }
       this.deckWindow.setOpacity(1);
-      this.deckWindow.webContents.setZoomFactor(this.currentUiZoom);
+      this.deckWindow.webContents.setZoomFactor(1);
       this.deckWindow.show();
       this.deckWindow.focus();
       return this.deckWindow;
@@ -64,12 +63,14 @@ export class WindowManager {
       minHeight: 660,
       backgroundColor: '#101114',
       title: 'قَلَم — مترجم حوارات الألعاب',
+      icon: this.iconPath,
       autoHideMenuBar: true,
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: false,
+        spellcheck: false,
         backgroundThrottling: false
       }
     });
@@ -83,7 +84,9 @@ export class WindowManager {
 
     win.webContents.on('did-finish-load', () => {
       if (!win.isDestroyed()) {
-        win.webContents.setZoomFactor(this.currentUiZoom);
+        // Keep Chromium HostZoomMap strictly 1.0 so RegionSelector coordinates remain 1:1 pixel-exact;
+        // ControlDeckView applies user UI zoom cleanly via CSS layout zoom.
+        win.webContents.setZoomFactor(1);
       }
     });
 
@@ -106,7 +109,7 @@ export class WindowManager {
   public applyUiZoom(zoomFactor: number): void {
     this.currentUiZoom = clampZoom(zoomFactor);
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
-      this.deckWindow.webContents.setZoomFactor(this.currentUiZoom);
+      this.deckWindow.webContents.setZoomFactor(1);
     }
   }
 
@@ -166,7 +169,8 @@ export class WindowManager {
           preload: this.preloadPath,
           contextIsolation: true,
           nodeIntegration: false,
-          sandbox: false
+          sandbox: false,
+          spellcheck: false
         }
       });
 
@@ -310,10 +314,26 @@ export class WindowManager {
   }
 
   public broadcast(channel: string, payload: unknown): void {
-    const targets = [this.deckWindow, this.overlayWindow, this.selectorWindow];
-    for (const win of targets) {
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.webContents.send(channel, payload);
+    }
+
+    // Send slimmed snapshot (without history/capture thumbnails) to Overlay & Selector windows to save IPC & renderer RAM
+    const slimPayload =
+      channel === 'qalam:snapshot-updated' &&
+      payload &&
+      typeof payload === 'object' &&
+      'history' in payload
+        ? {
+            ...(payload as Record<string, unknown>),
+            history: [],
+            lastCaptureDataUrl: null
+          }
+        : payload;
+
+    for (const win of [this.overlayWindow, this.selectorWindow]) {
       if (win && !win.isDestroyed()) {
-        win.webContents.send(channel, payload);
+        win.webContents.send(channel, slimPayload);
       }
     }
   }

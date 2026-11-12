@@ -5,12 +5,21 @@ try {
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class QalamDpiNative {
+public static class QalamNativePerf {
   [DllImport("user32.dll")]
   public static extern bool SetProcessDPIAware();
+
+  [DllImport("kernel32.dll")]
+  public static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr minSize, IntPtr maxSize);
+
+  public static void TrimMemory() {
+    GC.Collect();
+    GC.WaitForPendingFinalizers();
+    SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
+  }
 }
 '@
-  [QalamDpiNative]::SetProcessDPIAware() | Out-Null
+  [QalamNativePerf]::SetProcessDPIAware() | Out-Null
 } catch {}
 
 Add-Type -AssemblyName System.Drawing
@@ -36,6 +45,7 @@ function Await-WinRtOp($WinRtTask, [Type]$ResultType) {
 }
 
 $engineCache = @{}
+$opCounter = 0
 
 function Get-OcrEngine([string]$langTag) {
   $cacheKey = if ([string]::IsNullOrWhiteSpace($langTag)) { 'auto' } else { $langTag }
@@ -45,7 +55,6 @@ function Get-OcrEngine([string]$langTag) {
 
   $eng = $null
   if ($cacheKey -eq 'auto') {
-    # Prefer fr-FR when installed because Latin + French diacritics recognize BOTH English and French game scripts cleanly
     foreach ($candidate in @('fr-FR', 'en-US')) {
       $candLang = New-Object Windows.Globalization.Language($candidate)
       if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($candLang)) {
@@ -68,10 +77,14 @@ function Get-OcrEngine([string]$langTag) {
   return $eng
 }
 
+# Trim initial PowerShell startup working set right after loading WinRT metadata
+try { [QalamNativePerf]::TrimMemory() } catch {}
+
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ([string]::IsNullOrWhiteSpace($line)) { continue }
   $req = $null
   try {
+    $opCounter++
     $req = $line | ConvertFrom-Json
     $cmd = if ($req.PSObject.Properties['cmd'] -and $req.cmd) { [string]$req.cmd } else { 'ocr' }
 
@@ -100,6 +113,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         base64 = $b64Out
       } | ConvertTo-Json -Compress
       [Console]::Out.WriteLine($respCap)
+      if (($opCounter % 10) -eq 0) {
+        try { [QalamNativePerf]::TrimMemory() } catch {}
+      }
       continue
     }
 
@@ -153,6 +169,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
     $softwareBitmap.Dispose()
     $stream.Dispose()
+    $bytes = $null
 
     $resp = @{
       id = $req.id
@@ -163,6 +180,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       lines = $linesMeta
     } | ConvertTo-Json -Compress -Depth 4
     [Console]::Out.WriteLine($resp)
+
+    if (($opCounter % 8) -eq 0) {
+      try { [QalamNativePerf]::TrimMemory() } catch {}
+    }
   } catch {
     $errId = if ($req -and $req.id) { $req.id } else { "unknown" }
     $errResp = @{

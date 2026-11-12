@@ -43,6 +43,7 @@ function delay(ms: number): Promise<void> {
 
 export class ElectronScreenCapture implements ScreenCapturePort {
   private beforeCaptureHook: (() => Promise<() => void>) | null = null;
+  private desktopCapturerWorks = true;
 
   constructor(private readonly nativeGdiFallback?: NativeGdiCaptureFn) {}
 
@@ -72,6 +73,11 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     absScreenY: number;
   } {
     const scale = targetDisplay.scaleFactor || 1;
+    const physFullW = Math.max(1, Math.round(targetDisplay.bounds.width * scale));
+    const physFullH = Math.max(1, Math.round(targetDisplay.bounds.height * scale));
+    const ratioX = fullWidth / physFullW;
+    const ratioY = fullHeight / physFullH;
+
     let cropX: number;
     let cropY: number;
     let cropW: number;
@@ -80,10 +86,10 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     if (region) {
       const relX = region.x - targetDisplay.bounds.x;
       const relY = region.y - targetDisplay.bounds.y;
-      cropX = Math.round(relX * scale);
-      cropY = Math.round(relY * scale);
-      cropW = Math.round(region.width * scale);
-      cropH = Math.round(region.height * scale);
+      cropX = Math.round(relX * scale * ratioX);
+      cropY = Math.round(relY * scale * ratioY);
+      cropW = Math.round(region.width * scale * ratioX);
+      cropH = Math.round(region.height * scale * ratioY);
     } else {
       // Default lower 32% subtitle zone if user hasn't drawn a custom box yet
       cropX = Math.round(fullWidth * 0.08);
@@ -92,26 +98,35 @@ export class ElectronScreenCapture implements ScreenCapturePort {
       cropH = Math.round(fullHeight * 0.3);
     }
 
-    const safeX = Math.max(0, Math.min(fullWidth - 20, cropX));
-    const safeY = Math.max(0, Math.min(fullHeight - 20, cropY));
-    const safeW = Math.max(20, Math.min(fullWidth - safeX, cropW));
-    const safeH = Math.max(20, Math.min(fullHeight - safeY, cropH));
+    const minDim = Math.max(8, Math.round(20 * Math.min(ratioX, ratioY)));
+    const safeX = Math.max(0, Math.min(fullWidth - minDim, cropX));
+    const safeY = Math.max(0, Math.min(fullHeight - minDim, cropY));
+    const safeW = Math.max(minDim, Math.min(fullWidth - safeX, cropW));
+    const safeH = Math.max(minDim, Math.min(fullHeight - safeY, cropH));
 
-    const absScreenX = Math.round(targetDisplay.bounds.x * scale) + safeX;
-    const absScreenY = Math.round(targetDisplay.bounds.y * scale) + safeY;
+    // Physical coordinates for GDI fallback
+    const physCropX = region
+      ? Math.max(0, Math.round((region.x - targetDisplay.bounds.x) * scale))
+      : Math.round(physFullW * 0.08);
+    const physCropY = region
+      ? Math.max(0, Math.round((region.y - targetDisplay.bounds.y) * scale))
+      : Math.round(physFullH * 0.65);
+
+    const absScreenX = Math.round(targetDisplay.bounds.x * scale) + physCropX;
+    const absScreenY = Math.round(targetDisplay.bounds.y * scale) + physCropY;
 
     return { safeX, safeY, safeW, safeH, absScreenX, absScreenY };
   }
 
   private async tryDesktopCapturerOnce(
     targetDisplay: Display,
-    physWidth: number,
-    physHeight: number,
+    reqWidth: number,
+    reqHeight: number,
     region: CaptureRegion | null
   ): Promise<NativeImage | null> {
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
-      thumbnailSize: { width: physWidth, height: physHeight },
+      thumbnailSize: { width: reqWidth, height: reqHeight },
       fetchWindowIcons: false
     });
 
@@ -151,36 +166,51 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     return cropped;
   }
 
-  private async grabCroppedImage(region: CaptureRegion | null): Promise<NativeImage> {
+  private async grabCroppedImage(
+    region: CaptureRegion | null,
+    lowResProbeOnly: boolean
+  ): Promise<NativeImage> {
     const targetDisplay = this.resolveDisplay(region);
     const scale = targetDisplay.scaleFactor || 1;
     const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
     const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
 
-    // Attempt 1: Electron desktopCapturer (DXGI)
-    let captured = await this.tryDesktopCapturerOnce(
-      targetDisplay,
-      physWidth,
-      physHeight,
-      region
-    );
+    // Ultra-lightweight 480p thumbnail (~16x less RAM & GPU bandwidth) when only probing frame stability!
+    const reqWidth = lowResProbeOnly ? Math.min(480, physWidth) : physWidth;
+    const reqHeight = lowResProbeOnly
+      ? Math.max(36, Math.round((physHeight * reqWidth) / physWidth))
+      : physHeight;
 
-    // Attempt 2: Short retry if display compositor had not delivered first frame yet
-    if (!captured) {
-      await delay(55);
-      captured = await this.tryDesktopCapturerOnce(
+    if (this.desktopCapturerWorks || !this.nativeGdiFallback) {
+      let captured = await this.tryDesktopCapturerOnce(
         targetDisplay,
-        physWidth,
-        physHeight,
+        reqWidth,
+        reqHeight,
         region
       );
+
+      if (!captured && !lowResProbeOnly) {
+        await delay(45);
+        captured = await this.tryDesktopCapturerOnce(
+          targetDisplay,
+          reqWidth,
+          reqHeight,
+          region
+        );
+      }
+
+      if (captured) {
+        this.desktopCapturerWorks = true;
+        return captured;
+      }
+
+      if (!lowResProbeOnly) {
+        // Remember if DXGI desktopCapturer is blocked on this GPU so we don't waste retries every tick
+        this.desktopCapturerWorks = false;
+      }
     }
 
-    if (captured) {
-      return captured;
-    }
-
-    // Attempt 3: Native Win32 GDI CopyFromScreen fallback via resident Windows worker
+    // Native Win32 GDI CopyFromScreen fallback via resident Windows worker (captures ONLY the small cropped region!)
     if (this.nativeGdiFallback) {
       const { safeW, safeH, absScreenX, absScreenY } = this.computeCropGeometry(
         targetDisplay,
@@ -208,7 +238,7 @@ export class ElectronScreenCapture implements ScreenCapturePort {
   }
 
   public async captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame> {
-    const cropped = await this.grabCroppedImage(region);
+    const cropped = await this.grabCroppedImage(region, true);
     const size = cropped.getSize();
     const bmp = cropped.toBitmap();
     return {
@@ -221,24 +251,23 @@ export class ElectronScreenCapture implements ScreenCapturePort {
   public async captureFullFrame(region: CaptureRegion | null): Promise<CapturedFrame> {
     const restoreCloak = this.beforeCaptureHook ? await this.beforeCaptureHook() : null;
     try {
-      const cropped = await this.grabCroppedImage(region);
+      const cropped = await this.grabCroppedImage(region, false);
       const rawSize = cropped.getSize();
       const rawBmp = cropped.toBitmap();
 
-      // Upscale compact or 720p subtitle regions so WinRT OCR & Vision AI read thin glyphs cleanly,
-      // while capping ultra-wide 4K captures to keep latency low.
+      // Moderate, CPU-light resize for OCR clarity without creating multi-megabyte buffers
       let processedImg: NativeImage = cropped;
-      if (rawSize.height < 260 || rawSize.width < 1050) {
-        const targetWidth = Math.min(2000, Math.round(rawSize.width * 1.85));
+      if (rawSize.height < 180 && rawSize.width < 960) {
+        const targetWidth = Math.min(1360, Math.round(rawSize.width * 1.5));
         if (targetWidth > rawSize.width) {
           processedImg = cropped.resize({
             width: targetWidth,
-            quality: 'best'
+            quality: 'good'
           });
         }
-      } else if (rawSize.width > 1920) {
+      } else if (rawSize.width > 1600) {
         processedImg = cropped.resize({
-          width: 1920,
+          width: 1600,
           quality: 'good'
         });
       }
@@ -246,12 +275,20 @@ export class ElectronScreenCapture implements ScreenCapturePort {
       const pngBuffer = processedImg.toPNG();
       const pngBase64 = pngBuffer.toString('base64');
 
+      // Tiny ~6KB JPEG thumbnail for UI preview so IPC & renderer RAM stay near zero
+      const thumbWidth = Math.min(360, rawSize.width);
+      const thumbImg =
+        rawSize.width > thumbWidth
+          ? cropped.resize({ width: thumbWidth, quality: 'good' })
+          : cropped;
+      const previewJpegB64 = thumbImg.toJPEG(58).toString('base64');
+
       return {
         width: rawSize.width,
         height: rawSize.height,
         rgbaBuffer: new Uint8Array(rawBmp.buffer, rawBmp.byteOffset, rawBmp.byteLength),
         pngBase64,
-        dataUrl: `data:image/png;base64,${pngBase64}`
+        dataUrl: `data:image/jpeg;base64,${previewJpegB64}`
       };
     } finally {
       if (restoreCloak) {

@@ -30,9 +30,23 @@ interface PendingWorkerRequest {
 
 export class WindowsNativeOcr implements LocalOcrPort {
   private worker: ChildProcessWithoutNullStreams | null = null;
+  private idleSleepTimer: NodeJS.Timeout | null = null;
   private readonly pending = new Map<string, PendingWorkerRequest>();
 
   constructor(private readonly scriptPath: string) {}
+
+  private bumpIdleSleepTimer(): void {
+    if (this.idleSleepTimer) {
+      clearTimeout(this.idleSleepTimer);
+    }
+    // Automatically release the PowerShell OCR worker RAM if unused for 90 seconds
+    this.idleSleepTimer = setTimeout(() => {
+      if (this.pending.size === 0) {
+        this.dispose();
+      }
+    }, 90_000);
+    this.idleSleepTimer.unref?.();
+  }
 
   private ensureWorker(): ChildProcessWithoutNullStreams {
     if (this.worker && !this.worker.killed) {
@@ -87,6 +101,7 @@ export class WindowsNativeOcr implements LocalOcrPort {
     requestBody: Record<string, unknown>,
     timeoutMs = 7000
   ): Promise<WorkerResponsePayload> {
+    this.bumpIdleSleepTimer();
     const worker = this.ensureWorker();
     const id = crypto.randomUUID();
 
@@ -164,6 +179,10 @@ export class WindowsNativeOcr implements LocalOcrPort {
   }
 
   public dispose(): void {
+    if (this.idleSleepTimer) {
+      clearTimeout(this.idleSleepTimer);
+      this.idleSleepTimer = null;
+    }
     if (this.worker && !this.worker.killed) {
       this.worker.kill();
       this.worker = null;

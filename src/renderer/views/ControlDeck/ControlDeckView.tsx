@@ -351,14 +351,16 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const zoomPercent = Math.round((settings.appearance.uiZoom ?? 1.25) * 100);
+  const uiZoom = Math.max(0.9, Math.min(1.6, settings.appearance.uiZoom ?? 1.25));
+  const zoomPercent = Math.round(uiZoom * 100);
 
   return (
     <div
       dir="rtl"
       style={{
-        width: '100vw',
-        height: '100vh',
+        zoom: uiZoom,
+        width: `${100 / uiZoom}vw`,
+        height: `${100 / uiZoom}vh`,
         display: 'flex',
         flexDirection: 'column',
         background: 'var(--bg-canvas)',

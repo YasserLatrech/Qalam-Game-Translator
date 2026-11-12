@@ -142,7 +142,7 @@ export class ArabicNeuralTts {
   private readonly audioCache = new Map<string, string>();
 
   private putCache(key: string, b64: string): void {
-    if (this.audioCache.size >= 32) {
+    if (this.audioCache.size >= 10) {
       const oldest = this.audioCache.keys().next().value;
       if (oldest !== undefined) {
         this.audioCache.delete(oldest);

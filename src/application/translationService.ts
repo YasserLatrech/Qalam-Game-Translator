@@ -204,7 +204,7 @@ export class TranslationService {
   private isBusyTranslating = false;
   private lastDedupSignature = '';
 
-  private readonly memory = new DialogueContextMemory(8, 180);
+  private readonly memory = new DialogueContextMemory(8, 60);
   private readonly stability = new FrameStabilityDetector({
     changeThreshold: 3.8,
     settleThreshold: 1.5,
@@ -353,6 +353,7 @@ export class TranslationService {
   public clearContextMemory(): void {
     this.memory.clear();
     this.history = [];
+    this.lastCaptureDataUrl = null;
     this.lastDedupSignature = '';
     this.stability.reset();
     this.overlayState = { status: 'idle', current: null };
@@ -381,11 +382,12 @@ export class TranslationService {
 
   /**
    * Called periodically by the Auto-Watch loop in the Main process.
-   * Uses lightweight bitmap luminance diffing + OCR text deduplication to avoid redundant calls.
+   * Uses lightweight 480p bitmap luminance diffing + OCR text deduplication to keep CPU/RAM near zero.
+   * Returns `true` when visual activity was detected, or `false` when completely static.
    */
-  public async pollAutoWatchTick(): Promise<void> {
+  public async pollAutoWatchTick(): Promise<boolean> {
     if (!this.isAutoWatching || this.isBusyTranslating) {
-      return;
+      return false;
     }
 
     try {
@@ -394,7 +396,7 @@ export class TranslationService {
       const verdict = this.stability.evaluate(grid);
 
       if (verdict === 'idle') {
-        return;
+        return false;
       }
 
       if (verdict === 'stabilizing') {
@@ -405,13 +407,15 @@ export class TranslationService {
           };
           this.notify();
         }
-        return;
+        return true;
       }
 
       this.stability.markTranslated(grid);
       await this.translateCurrentScreen(true);
+      return true;
     } catch {
       // Transient capture errors during Alt-Tab window switching are ignored safely
+      return false;
     }
   }
 
@@ -496,16 +500,16 @@ export class TranslationService {
         const cached = this.memory.lookupBySource(lookupKey, this.settings.arabicStyle);
         if (cached) {
           this.lastDedupSignature = dedupSig;
-          const cachedWithPreview: DialogueTranslation = {
+          const cachedClean: DialogueTranslation = {
             ...cached,
-            previewDataUrl: frame.dataUrl
+            previewDataUrl: undefined
           };
-          this.overlayState = { status: 'ready', current: cachedWithPreview };
+          this.overlayState = { status: 'ready', current: cachedClean };
           this.notify();
           for (const dl of this.dialogueListeners) {
-            dl(cachedWithPreview, this.settings);
+            dl(cachedClean, this.settings);
           }
-          return cachedWithPreview;
+          return cachedClean;
         }
 
         const userPrompt = buildTextUserPrompt(bodyText, speakerHint, choicesHint);
@@ -549,8 +553,7 @@ export class TranslationService {
       const finalized = this.buildFinalTranslation(
         payload,
         provider.id,
-        Date.now() - startedAt,
-        frame.dataUrl
+        Date.now() - startedAt
       );
 
       this.recordAndPublish(finalized);
@@ -725,7 +728,7 @@ export class TranslationService {
 
   private recordAndPublish(finalized: DialogueTranslation): void {
     this.memory.record(finalized, this.settings.arabicStyle);
-    this.history = [finalized, ...this.history].slice(0, 40);
+    this.history = [finalized, ...this.history].slice(0, 20);
     this.overlayState = { status: 'ready', current: finalized };
     this.notify();
     for (const dl of this.dialogueListeners) {

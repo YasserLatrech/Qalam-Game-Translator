@@ -1,0 +1,41 @@
+appId: com.qalam.gametranslator
+productName: Qalam
+copyright: Copyright © 2026 Qalam Studio
+
+directories:
+  output: release
+
+asar: true
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+extraResources:
+  - from: resources
+    to: resources
+    filter:
+      - "**/*"
+
+win:
+  icon: resources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Qalam
+  artifactName: Qalam-Setup-${version}.exe
+
+portable:
+  artifactName: Qalam-Portable-${version}.exe

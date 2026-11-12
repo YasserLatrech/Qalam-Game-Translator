@@ -1,4 +1,5 @@
-import { app, globalShortcut, ipcMain } from 'electron';
+import { app, globalShortcut, ipcMain, Menu, nativeImage, Tray } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { AppError } from '../application/ports';
 import { TranslationService } from '../application/translationService';
@@ -21,22 +22,66 @@ import type {
 } from '../shared/types';
 import { WindowManager } from './windows';
 
-// Force synchronous DXGI/GDI screen capture on Windows instead of Chromium's async WGC
-// thumbnail capturer, which can return 0x0 or blank black frames on single-shot grabs.
+// Proper Windows taskbar grouping & desktop app identity
+app.setAppUserModelId('com.qalam.gametranslator');
+
+// Force synchronous DXGI/GDI screen capture on Windows + disable unused Chromium background subsystems to save RAM
 app.commandLine.appendSwitch(
   'disable-features',
-  'AllowWgcScreenCapturer,AllowWgcWindowCapturer,AllowWgcDesktopCapturer,AllowWgcZeroHz'
+  'AllowWgcScreenCapturer,AllowWgcWindowCapturer,AllowWgcDesktopCapturer,AllowWgcZeroHz,SpareRendererForSitePerProcess,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider'
 );
 // Allow instant TTS playback in ControlDeck even when triggered via global hotkeys while minimized.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Keep RAM & background CPU footprint ultra-light alongside heavy PC games
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
+app.commandLine.appendSwitch('renderer-process-limit', '1');
+app.commandLine.appendSwitch('process-per-site');
+app.commandLine.appendSwitch('disable-site-isolation-trials');
+app.commandLine.appendSwitch('disable-software-rasterizer');
+app.commandLine.appendSwitch('disk-cache-size', '2097152');
+
+// Ensure single desktop app instance: opening Qalam.exe a second time focuses the existing window.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 let service: TranslationService | null = null;
 let windowManager: WindowManager | null = null;
 let screenCapture: ElectronScreenCapture | null = null;
 let nativeOcr: WindowsNativeOcr | null = null;
 let ttsEngine: ArabicNeuralTts | null = null;
+let systemTray: Tray | null = null;
 let watchTimer: NodeJS.Timeout | null = null;
+let idleTicks = 0;
 let speechSeq = 0;
+
+/**
+ * Resolves external resource files (`win-ocr-worker.ps1`, `icon.ico`) reliably in both
+ * packaged `.exe` builds (`extraResources` / `app.asar.unpacked`) and local dev runs.
+ */
+function resolveResourcePath(fileName: string): string {
+  if (app.isPackaged) {
+    const extraRes = path.join(process.resourcesPath, 'resources', fileName);
+    if (fs.existsSync(extraRes)) {
+      return extraRes;
+    }
+    const directRes = path.join(process.resourcesPath, fileName);
+    if (fs.existsSync(directRes)) {
+      return directRes;
+    }
+    const unpackedAsar = path.join(
+      process.resourcesPath,
+      'app.asar.unpacked',
+      'resources',
+      fileName
+    );
+    if (fs.existsSync(unpackedAsar)) {
+      return unpackedAsar;
+    }
+  }
+  return path.join(app.getAppPath(), 'resources', fileName);
+}
 
 function toErrorResponse(err: unknown): { code: string; message: string } {
   if (err instanceof AppError) {
@@ -79,18 +124,114 @@ async function speakArabicLine(
 
 function restartWatchLoop(): void {
   if (watchTimer) {
-    clearInterval(watchTimer);
+    clearTimeout(watchTimer);
     watchTimer = null;
   }
+  idleTicks = 0;
   if (!service) return;
 
   const snap = service.getSnapshot();
   if (!snap.isAutoWatching) return;
 
-  const interval = Math.max(250, snap.settings.watchIntervalMs);
-  watchTimer = setInterval(() => {
-    void service?.pollAutoWatchTick();
-  }, interval);
+  const scheduleNext = () => {
+    if (!service || !service.getSnapshot().isAutoWatching) {
+      watchTimer = null;
+      return;
+    }
+    const baseMs = Math.max(300, service.getSettings().watchIntervalMs);
+    // Adaptive backoff: relax polling to ~850ms when game screen has no changing dialogue
+    const delayMs = idleTicks >= 6 ? Math.max(baseMs, 850) : baseMs;
+
+    watchTimer = setTimeout(async () => {
+      const hadActivity = (await service?.pollAutoWatchTick()) ?? false;
+      idleTicks = hadActivity ? 0 : Math.min(20, idleTicks + 1);
+      scheduleNext();
+    }, delayMs);
+  };
+
+  scheduleNext();
+}
+
+function refreshTrayMenu(): void {
+  if (!systemTray || !service) return;
+  const snap = service.getSnapshot();
+  const hk = snap.settings.hotkeys;
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'فتح نافذة قَلَم (Alt+D)',
+      click: () => {
+        windowManager?.createControlDeckWindow(snap.settings.appearance.uiZoom);
+      }
+    },
+    { type: 'separator' },
+    {
+      label: `تحديد مكان الحوار (${hk.selectRegion})`,
+      click: () => {
+        windowManager?.openRegionSelectorWindow();
+      }
+    },
+    {
+      label: `ترجمة الشاشة الآن (${hk.translateOnce})`,
+      click: () => {
+        void service?.translateCurrentScreen().catch(() => undefined);
+      }
+    },
+    {
+      label: snap.isAutoWatching
+        ? `✓ المراقبة التلقائية شغّالة (${hk.toggleAutoWatch})`
+        : `تشغيل المراقبة التلقائية (${hk.toggleAutoWatch})`,
+      click: () => {
+        if (!service) return;
+        const next = !service.getSnapshot().isAutoWatching;
+        service.setAutoWatchingState(next);
+        restartWatchLoop();
+      }
+    },
+    {
+      label: snap.settings.voice.enabled
+        ? `✓ القراءة الصوتية مفعّلة (${hk.toggleVoice})`
+        : `تشغيل القراءة الصوتية (${hk.toggleVoice})`,
+      click: () => {
+        if (!service) return;
+        const currVoice = service.getSettings().voice;
+        const nextEnabled = !currVoice.enabled;
+        if (!nextEnabled) {
+          stopActiveSpeech();
+        }
+        void service.updateSettings({
+          voice: { ...currVoice, enabled: nextEnabled }
+        });
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'إغلاق البرنامج',
+      click: () => {
+        app.quit();
+      }
+    }
+  ]);
+
+  systemTray.setContextMenu(menu);
+}
+
+function setupSystemTray(iconPath: string): void {
+  if (!fs.existsSync(iconPath)) return;
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    systemTray = new Tray(img);
+    systemTray.setToolTip('قَلَم — مترجم حوارات الألعاب');
+    systemTray.on('click', () => {
+      windowManager?.createControlDeckWindow(service?.getSettings().appearance.uiZoom);
+    });
+    systemTray.on('double-click', () => {
+      windowManager?.createControlDeckWindow(service?.getSettings().appearance.uiZoom);
+    });
+    refreshTrayMenu();
+  } catch {
+    // Non-fatal if OS tray unavailable
+  }
 }
 
 function registerGlobalHotkeys(settings: AppSettings): void {
@@ -339,7 +480,8 @@ function wireIpcHandlers(): void {
 
 async function bootstrap(): Promise<void> {
   const userDataDir = app.getPath('userData');
-  const ocrScriptPath = path.join(app.getAppPath(), 'resources', 'win-ocr-worker.ps1');
+  const ocrScriptPath = resolveResourcePath('win-ocr-worker.ps1');
+  const iconPath = resolveResourcePath('icon.ico');
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.js');
 
   const configStore = new JsonConfigStore(userDataDir);
@@ -360,6 +502,7 @@ async function bootstrap(): Promise<void> {
 
   windowManager = new WindowManager(
     preloadPath,
+    fs.existsSync(iconPath) ? iconPath : undefined,
     (bounds) => {
       void service?.updateSettings({ overlayBounds: bounds });
     },
@@ -370,6 +513,7 @@ async function bootstrap(): Promise<void> {
 
   service.subscribe((snapshot) => {
     windowManager?.broadcast('qalam:snapshot-updated', snapshot);
+    refreshTrayMenu();
   });
 
   service.onDialoguePublished((translation, settings) => {
@@ -388,14 +532,23 @@ async function bootstrap(): Promise<void> {
   const currentSettings = service.getSettings();
   windowManager.createControlDeckWindow(currentSettings.appearance.uiZoom);
   windowManager.createOrUpdateOverlayWindow(currentSettings);
+  setupSystemTray(iconPath);
   registerGlobalHotkeys(currentSettings);
 }
 
-void app.whenReady().then(bootstrap);
+app.on('second-instance', () => {
+  windowManager?.createControlDeckWindow(service?.getSettings().appearance.uiZoom);
+});
+
+if (gotSingleInstanceLock) {
+  void app.whenReady().then(bootstrap);
+}
 
 app.on('will-quit', () => {
-  if (watchTimer) clearInterval(watchTimer);
+  if (watchTimer) clearTimeout(watchTimer);
   globalShortcut.unregisterAll();
+  systemTray?.destroy();
+  systemTray = null;
   nativeOcr?.dispose();
   windowManager?.destroyAll();
 });
