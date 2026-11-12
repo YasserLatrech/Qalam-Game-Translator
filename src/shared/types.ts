@@ -40,16 +40,17 @@ export type SubtitleTextColor =
 export type SourceOcrLanguage = 'auto' | 'en-US' | 'fr-FR';
 
 export type ArabicVoiceId =
-  | 'ar-AE-FatimaNeural'
+  | 'ar-JO-SanaNeural'
+  | 'ar-BH-LailaNeural'
   | 'ar-LB-LaylaNeural'
-  | 'ar-DZ-AminaNeural'
-  | 'ar-MA-MounaNeural'
-  | 'ar-KW-NouraNeural'
-  | 'ar-LY-ImanNeural'
   | 'ar-SA-ZariyahNeural'
   | 'ar-EG-SalmaNeural'
+  | 'ar-MA-MounaNeural'
+  | 'ar-AE-FatimaNeural'
+  | 'ar-DZ-AminaNeural'
+  | 'ar-KW-NouraNeural'
+  | 'ar-LY-ImanNeural'
   | 'ar-TN-ReemNeural'
-  | 'en-US-EmmaMultilingualNeural'
   | 'openai-coral'
   | 'openai-nova';
 
@@ -199,6 +200,16 @@ export interface VoiceAudioPayload {
   audioBase64: string;
   mimeType?: 'audio/webm' | 'audio/mpeg';
   volume: number;
+  append?: boolean;
+}
+
+export interface SelectorDisplayPayload {
+  displayId: number;
+  boundsX: number;
+  boundsY: number;
+  boundsWidth: number;
+  boundsHeight: number;
+  scaleFactor: number;
 }
 
 export type ApiResponse<T> =
@@ -232,4 +243,5 @@ export interface QalamIpcBridge {
   onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => () => void;
   onVoiceAudio: (callback: (payload: VoiceAudioPayload) => void) => () => void;
   onVoiceStop: (callback: () => void) => () => void;
+  onSelectorInit: (callback: (meta: SelectorDisplayPayload) => void) => () => void;
 }

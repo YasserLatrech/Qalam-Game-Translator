@@ -32,6 +32,10 @@ export interface StructuredOcrResult {
   lines: OcrLineBox[];
 }
 
+export interface DirectRegionOcrResult extends StructuredOcrResult {
+  previewDataUrl?: string;
+}
+
 export interface ScreenCapturePort {
   captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame>;
   captureFullFrame(region: CaptureRegion | null): Promise<CapturedFrame>;
@@ -43,6 +47,11 @@ export interface LocalOcrPort {
     pngBase64: string,
     language: SourceOcrLanguage
   ): Promise<StructuredOcrResult>;
+  extractFromScreenRegion?(
+    region: CaptureRegion | null,
+    language: SourceOcrLanguage,
+    includePreview?: boolean
+  ): Promise<DirectRegionOcrResult | null>;
 }
 
 export interface AiTranslatorPort {

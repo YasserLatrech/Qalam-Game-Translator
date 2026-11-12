@@ -3,11 +3,12 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import {
   AppError,
+  type DirectRegionOcrResult,
   type LocalOcrPort,
   type OcrLineBox,
   type StructuredOcrResult
 } from '../../application/ports';
-import type { SourceOcrLanguage } from '../../shared/types';
+import type { CaptureRegion, SourceOcrLanguage } from '../../shared/types';
 
 interface WorkerResponsePayload {
   id?: string;
@@ -16,6 +17,7 @@ interface WorkerResponsePayload {
   bitmapWidth?: number;
   bitmapHeight?: number;
   lines?: OcrLineBox[];
+  previewBase64?: string | null;
   base64?: string;
   width?: number;
   height?: number;
@@ -28,23 +30,41 @@ interface PendingWorkerRequest {
   timer: NodeJS.Timeout;
 }
 
+export type PhysicalRegionResolver = (
+  region: CaptureRegion | null
+) => Promise<{ x: number; y: number; width: number; height: number }>;
+
 export class WindowsNativeOcr implements LocalOcrPort {
   private worker: ChildProcessWithoutNullStreams | null = null;
   private idleSleepTimer: NodeJS.Timeout | null = null;
+  private physicalRegionResolver: PhysicalRegionResolver | null = null;
   private readonly pending = new Map<string, PendingWorkerRequest>();
 
   constructor(private readonly scriptPath: string) {}
+
+  public setPhysicalRegionResolver(resolver: PhysicalRegionResolver | null): void {
+    this.physicalRegionResolver = resolver;
+  }
+
+  /**
+   * Spawns the native PowerShell + WinRT OCR worker ahead of time so the very first
+   * region selection or hotkey press runs OCR in ~35ms with zero cold-start delay.
+   */
+  public prewarm(): void {
+    this.bumpIdleSleepTimer();
+    this.ensureWorker();
+  }
 
   private bumpIdleSleepTimer(): void {
     if (this.idleSleepTimer) {
       clearTimeout(this.idleSleepTimer);
     }
-    // Automatically release the PowerShell OCR worker RAM if unused for 90 seconds
+    // Keep resident OCR worker warm for 10 minutes of silence during cutscenes
     this.idleSleepTimer = setTimeout(() => {
       if (this.pending.size === 0) {
         this.dispose();
       }
-    }, 90_000);
+    }, 600_000);
     this.idleSleepTimer.unref?.();
   }
 
@@ -99,7 +119,7 @@ export class WindowsNativeOcr implements LocalOcrPort {
 
   private sendRequest(
     requestBody: Record<string, unknown>,
-    timeoutMs = 7000
+    timeoutMs = 5500
   ): Promise<WorkerResponsePayload> {
     this.bumpIdleSleepTimer();
     const worker = this.ensureWorker();
@@ -121,6 +141,40 @@ export class WindowsNativeOcr implements LocalOcrPort {
       const payload = JSON.stringify({ id, ...requestBody });
       worker.stdin.write(`${payload}\n`, 'utf-8');
     });
+  }
+
+  public async extractFromScreenRegion(
+    region: CaptureRegion | null,
+    language: SourceOcrLanguage,
+    includePreview = false
+  ): Promise<DirectRegionOcrResult | null> {
+    if (!this.physicalRegionResolver) {
+      return null;
+    }
+
+    const rect = await this.physicalRegionResolver(region);
+    const resp = await this.sendRequest(
+      {
+        cmd: 'ocr_region',
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.max(20, Math.round(rect.width)),
+        height: Math.max(20, Math.round(rect.height)),
+        lang: language,
+        includePreview
+      },
+      4500
+    );
+
+    return {
+      text: resp.text ?? '',
+      bitmapWidth: resp.bitmapWidth ?? 0,
+      bitmapHeight: resp.bitmapHeight ?? 0,
+      lines: Array.isArray(resp.lines) ? resp.lines : [],
+      previewDataUrl: resp.previewBase64
+        ? `data:image/jpeg;base64,${resp.previewBase64}`
+        : undefined
+    };
   }
 
   public async extractStructured(

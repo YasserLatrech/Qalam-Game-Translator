@@ -1,22 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Crosshair } from 'lucide-react';
-import type { CaptureRegion } from '../../../shared/types';
+import type { CaptureRegion, SelectorDisplayPayload } from '../../../shared/types';
 
-interface DragPoint {
-  x: number;
-  y: number;
-}
-
-interface DisplayMeta {
-  displayId: number;
-  boundsX: number;
-  boundsY: number;
-  boundsWidth: number;
-  boundsHeight: number;
-  scaleFactor: number;
-}
-
-function parseDisplayMeta(): DisplayMeta {
+function parseInitialDisplayMeta(): SelectorDisplayPayload {
   const hash = window.location.hash;
   const qIndex = hash.indexOf('?');
   const params = new URLSearchParams(qIndex !== -1 ? hash.slice(qIndex + 1) : '');
@@ -30,77 +16,176 @@ function parseDisplayMeta(): DisplayMeta {
   };
 }
 
+const DIM_COLOR = 'rgba(6, 8, 12, 0.36)';
+
+/**
+ * 120fps Hardware-Accelerated Region Selector.
+ * Uses Pointer Capture + direct DOM style mutations on 4 lightweight mask panels
+ * (zero React re-renders during mousemove and zero 9999px Skia box-shadow repaints).
+ */
 export const RegionSelectorView: React.FC = () => {
-  const [startPt, setStartPt] = useState<DragPoint | null>(null);
-  const [currentPt, setCurrentPt] = useState<DragPoint | null>(null);
-  const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
-  const [meta] = useState<DisplayMeta>(parseDisplayMeta);
+  const metaRef = useRef<SelectorDisplayPayload>(parseInitialDisplayMeta());
+  const startPtRef = useRef<{ x: number; y: number } | null>(null);
+  const currentPtRef = useRef<{ x: number; y: number } | null>(null);
+
+  const maskTopRef = useRef<HTMLDivElement | null>(null);
+  const maskBottomRef = useRef<HTMLDivElement | null>(null);
+  const maskLeftRef = useRef<HTMLDivElement | null>(null);
+  const maskRightRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const sizeBadgeRef = useRef<HTMLDivElement | null>(null);
+  const guideHRef = useRef<HTMLDivElement | null>(null);
+  const guideVRef = useRef<HTMLDivElement | null>(null);
+
+  const resetVisualSelection = () => {
+    startPtRef.current = null;
+    currentPtRef.current = null;
+
+    if (maskTopRef.current) {
+      maskTopRef.current.style.top = '0px';
+      maskTopRef.current.style.height = '100vh';
+    }
+    if (maskBottomRef.current) {
+      maskBottomRef.current.style.display = 'none';
+    }
+    if (maskLeftRef.current) {
+      maskLeftRef.current.style.display = 'none';
+    }
+    if (maskRightRef.current) {
+      maskRightRef.current.style.display = 'none';
+    }
+    if (boxRef.current) {
+      boxRef.current.style.display = 'none';
+    }
+  };
+
+  const updateSelectionDom = (x0: number, y0: number, x1: number, y1: number) => {
+    const left = Math.min(x0, x1);
+    const top = Math.min(y0, y1);
+    const right = Math.max(x0, x1);
+    const bottom = Math.max(y0, y1);
+    const width = right - left;
+    const height = bottom - top;
+
+    if (maskTopRef.current) {
+      maskTopRef.current.style.top = '0px';
+      maskTopRef.current.style.height = `${top}px`;
+    }
+    if (maskBottomRef.current) {
+      maskBottomRef.current.style.display = 'block';
+      maskBottomRef.current.style.top = `${bottom}px`;
+    }
+    if (maskLeftRef.current) {
+      maskLeftRef.current.style.display = 'block';
+      maskLeftRef.current.style.top = `${top}px`;
+      maskLeftRef.current.style.width = `${left}px`;
+      maskLeftRef.current.style.height = `${height}px`;
+    }
+    if (maskRightRef.current) {
+      maskRightRef.current.style.display = 'block';
+      maskRightRef.current.style.top = `${top}px`;
+      maskRightRef.current.style.left = `${right}px`;
+      maskRightRef.current.style.height = `${height}px`;
+    }
+    if (boxRef.current) {
+      boxRef.current.style.display = 'block';
+      boxRef.current.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+      boxRef.current.style.width = `${width}px`;
+      boxRef.current.style.height = `${height}px`;
+    }
+    if (sizeBadgeRef.current) {
+      sizeBadgeRef.current.style.top = top < 36 ? '6px' : '-28px';
+      sizeBadgeRef.current.textContent = `${Math.round(width)} × ${Math.round(height)} px`;
+    }
+  };
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
     document.body.style.overflow = 'hidden';
 
-    let active = true;
-    void window.qalamApi
-      .getSelectorBackdrop()
-      .then((url) => {
-        if (active && url) {
-          setBackdropUrl(url);
-        }
-      })
-      .catch(() => undefined);
+    const unsubInit = window.qalamApi.onSelectorInit((payload) => {
+      metaRef.current = payload;
+      resetVisualSelection();
+    });
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        resetVisualSelection();
         void window.qalamApi.submitRegionSelection(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
+
     return () => {
-      active = false;
+      unsubInit();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
-  const rect =
-    startPt && currentPt
-      ? {
-          left: Math.min(startPt.x, currentPt.x),
-          top: Math.min(startPt.y, currentPt.y),
-          width: Math.abs(currentPt.x - startPt.x),
-          height: Math.abs(currentPt.y - startPt.y)
-        }
-      : null;
-
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) {
+      resetVisualSelection();
       void window.qalamApi.submitRegionSelection(null);
       return;
     }
+
+    e.currentTarget.setPointerCapture(e.pointerId);
     const pt = { x: e.clientX, y: e.clientY };
-    setStartPt(pt);
-    setCurrentPt(pt);
+    startPtRef.current = pt;
+    currentPtRef.current = pt;
+
+    if (guideHRef.current) guideHRef.current.style.display = 'none';
+    if (guideVRef.current) guideVRef.current.style.display = 'none';
+
+    updateSelectionDom(pt.x, pt.y, pt.x, pt.y);
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!startPt) return;
-    setCurrentPt({ x: e.clientX, y: e.clientY });
-  };
-
-  const handleMouseUp = () => {
-    if (!rect || rect.width < 28 || rect.height < 22) {
-      setStartPt(null);
-      setCurrentPt(null);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = startPtRef.current;
+    if (!start) {
+      if (guideHRef.current) {
+        guideHRef.current.style.display = 'block';
+        guideHRef.current.style.transform = `translate3d(0, ${e.clientY}px, 0)`;
+      }
+      if (guideVRef.current) {
+        guideVRef.current.style.display = 'block';
+        guideVRef.current.style.transform = `translate3d(${e.clientX}px, 0, 0)`;
+      }
       return;
     }
 
+    currentPtRef.current = { x: e.clientX, y: e.clientY };
+    updateSelectionDom(start.x, start.y, e.clientX, e.clientY);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    const start = startPtRef.current;
+    const end = currentPtRef.current ?? { x: e.clientX, y: e.clientY };
+    if (!start) return;
+
+    const left = Math.min(start.x, end.x);
+    const top = Math.min(start.y, end.y);
+    const width = Math.abs(end.x - start.x);
+    const height = Math.abs(end.y - start.y);
+
+    resetVisualSelection();
+
+    if (width < 28 || height < 22) {
+      return;
+    }
+
+    const meta = metaRef.current;
     const chosen: CaptureRegion = {
       displayId: meta.displayId,
-      x: Math.round(meta.boundsX + rect.left),
-      y: Math.round(meta.boundsY + rect.top),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
+      x: Math.round(meta.boundsX + left),
+      y: Math.round(meta.boundsY + top),
+      width: Math.round(width),
+      height: Math.round(height),
       scaleFactor: meta.scaleFactor
     };
 
@@ -109,27 +194,96 @@ export const RegionSelectorView: React.FC = () => {
 
   return (
     <div
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        resetVisualSelection();
+        void window.qalamApi.submitRegionSelection(null);
+      }}
       style={{
         position: 'fixed',
         inset: 0,
         cursor: 'crosshair',
         backgroundColor: 'transparent',
-        backgroundImage: backdropUrl ? `url("${backdropUrl}")` : 'none',
-        backgroundPosition: '0 0',
-        backgroundSize: `${meta.boundsWidth}px ${meta.boundsHeight}px`,
-        backgroundRepeat: 'no-repeat'
+        userSelect: 'none',
+        touchAction: 'none'
       }}
     >
-      {/* Subtle Dim Mask before dragging (spotlight boxShadow handles dimming while dragging) */}
+      {/* 4 Lightweight GPU Dimming Panels (leaves inner selection 100% crystal-clear with zero box-shadow lag) */}
       <div
+        ref={maskTopRef}
         style={{
           position: 'fixed',
-          inset: 0,
+          top: 0,
+          left: 0,
+          right: 0,
+          height: '100vh',
+          background: DIM_COLOR,
+          pointerEvents: 'none'
+        }}
+      />
+      <div
+        ref={maskBottomRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: DIM_COLOR,
+          pointerEvents: 'none'
+        }}
+      />
+      <div
+        ref={maskLeftRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          left: 0,
+          background: DIM_COLOR,
+          pointerEvents: 'none'
+        }}
+      />
+      <div
+        ref={maskRightRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          right: 0,
+          background: DIM_COLOR,
+          pointerEvents: 'none'
+        }}
+      />
+
+      {/* Subtle 120Hz Rangefinder Crosshair Guides before dragging */}
+      <div
+        ref={guideHRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: '1px',
+          background: 'rgba(255, 176, 32, 0.34)',
           pointerEvents: 'none',
-          background: rect ? 'transparent' : 'rgba(6, 8, 12, 0.38)'
+          willChange: 'transform'
+        }}
+      />
+      <div
+        ref={guideVRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          top: 0,
+          bottom: 0,
+          left: 0,
+          width: '1px',
+          background: 'rgba(255, 176, 32, 0.34)',
+          pointerEvents: 'none',
+          willChange: 'transform'
         }}
       />
 
@@ -138,27 +292,27 @@ export const RegionSelectorView: React.FC = () => {
         dir="rtl"
         style={{
           position: 'fixed',
-          top: '24px',
+          top: '22px',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 20,
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
-          padding: '12px 24px',
+          padding: '11px 22px',
           borderRadius: '12px',
-          background: 'rgba(16, 17, 20, 0.95)',
+          background: 'rgba(16, 17, 20, 0.94)',
           border: '1px solid rgba(255, 255, 255, 0.22)',
-          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.7)',
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.65)',
           color: '#F3F4F6',
-          fontSize: '16.5px',
+          fontSize: '16px',
           fontWeight: 600,
-          lineHeight: 1.5,
+          lineHeight: 1.45,
           pointerEvents: 'none'
         }}
       >
         <Crosshair size={20} color="#34D399" />
-        <span>اسحب بالماوس حول صندوق حوار اللعبة لتحديده</span>
+        <span>اسحب بالماوس حول مكان حوار اللعبة لتترجمه فوراً</span>
         <span
           style={{
             display: 'inline-flex',
@@ -168,7 +322,7 @@ export const RegionSelectorView: React.FC = () => {
             paddingRight: '12px',
             borderRight: '1px solid rgba(255, 255, 255, 0.16)',
             color: '#A6ACB8',
-            fontSize: '14.5px',
+            fontSize: '14px',
             fontWeight: 500
           }}
         >
@@ -179,39 +333,40 @@ export const RegionSelectorView: React.FC = () => {
         </span>
       </div>
 
-      {/* Cutout Spotlight Selection Box */}
-      {rect && (
+      {/* Hardware-Accelerated Cutout Selection Frame */}
+      <div
+        ref={boxRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          left: 0,
+          top: 0,
+          border: '2px solid #FFB020',
+          borderRadius: '3px',
+          pointerEvents: 'none',
+          zIndex: 10,
+          willChange: 'transform, width, height'
+        }}
+      >
         <div
+          ref={sizeBadgeRef}
+          className="mono-ltr"
           style={{
-            position: 'fixed',
-            left: `${rect.left}px`,
-            top: `${rect.top}px`,
-            width: `${rect.width}px`,
-            height: `${rect.height}px`,
-            border: '2px solid #FFB020',
-            boxShadow: '0 0 0 9999px rgba(6, 8, 12, 0.50)',
-            pointerEvents: 'none',
-            zIndex: 10
+            position: 'absolute',
+            top: '-28px',
+            left: 0,
+            padding: '3px 8px',
+            borderRadius: '4px',
+            background: '#FFB020',
+            color: '#0B0C0E',
+            fontSize: '11.5px',
+            fontWeight: 700,
+            whiteSpace: 'nowrap'
           }}
         >
-          <div
-            className="mono-ltr"
-            style={{
-              position: 'absolute',
-              top: rect.top < 36 ? '6px' : '-28px',
-              left: 0,
-              padding: '3px 8px',
-              borderRadius: '4px',
-              background: '#FFB020',
-              color: '#0B0C0E',
-              fontSize: '11.5px',
-              fontWeight: 700
-            }}
-          >
-            {Math.round(rect.width)} × {Math.round(rect.height)} px
-          </div>
+          0 × 0 px
         </div>
-      )}
+      </div>
     </div>
   );
 };

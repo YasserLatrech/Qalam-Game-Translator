@@ -7,6 +7,7 @@ import type {
   QalamIpcBridge,
   RuntimeSnapshot,
   SampleSceneInput,
+  SelectorDisplayPayload,
   VoiceAudioPayload
 } from '../shared/types';
 
@@ -83,6 +84,19 @@ const bridge: QalamIpcBridge = {
     ipcRenderer.on('qalam:tts-stop', listener);
     return () => {
       ipcRenderer.removeListener('qalam:tts-stop', listener);
+    };
+  },
+
+  onSelectorInit: (callback: (meta: SelectorDisplayPayload) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      meta: SelectorDisplayPayload
+    ) => {
+      callback(meta);
+    };
+    ipcRenderer.on('qalam:selector-init', listener);
+    return () => {
+      ipcRenderer.removeListener('qalam:selector-init', listener);
     };
   }
 };

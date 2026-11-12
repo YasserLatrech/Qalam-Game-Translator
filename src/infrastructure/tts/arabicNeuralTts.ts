@@ -8,7 +8,7 @@ const WSS_BASE_URL =
 const SEC_MS_GEC_VERSION = '2-143.0.3650.96';
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
 const AUDIO_DELIM = Buffer.from('Path:audio\r\n', 'utf8');
-const IDLE_SOCKET_TTL_MS = 45_000;
+const IDLE_SOCKET_TTL_MS = 120_000;
 
 export interface SynthesizedSpeechResult {
   audioBase64: string;
@@ -158,6 +158,29 @@ export function prepareArabicSpeechText(
   return clean;
 }
 
+/**
+ * Splits multi-clause Arabic dialogue into [firstClause, remainder] when longer than ~58 chars
+ * so Clause 1 begins playing in ~500ms while Clause 2 synthesizes in the background!
+ */
+export function splitArabicIntoSmoothClauses(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= 58) return [trimmed];
+
+  const searchSlice = trimmed.slice(14, 72);
+  const pauseMatch = searchSlice.match(/(?:\.{3}|[.!؟،؛])\s+/);
+  if (pauseMatch && pauseMatch.index !== undefined) {
+    const splitAt = 14 + pauseMatch.index + pauseMatch[0].length;
+    const first = trimmed.slice(0, splitAt).trim();
+    const rest = trimmed.slice(splitAt).trim();
+    if (first.length >= 12 && rest.length >= 8) {
+      return [first, rest];
+    }
+  }
+
+  return [trimmed];
+}
+
 export class ArabicNeuralTts {
   private clockOffsetMs = 0;
   private warmSocket: WebSocket | null = null;
@@ -240,13 +263,15 @@ export class ArabicNeuralTts {
       let serverDateHeader: string | undefined;
       let rejectedStatus: number | undefined;
 
+      // Force IPv4 (`family: 4`) so dual-stack ISPs never stall 7s on broken IPv6 routes!
       const ws = new WebSocket(url, {
+        family: 4,
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
           Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold'
         },
-        handshakeTimeout: 6000
+        handshakeTimeout: 4500
       });
 
       ws.once('unexpected-response', (req, res) => {
@@ -366,17 +391,17 @@ export class ArabicNeuralTts {
                 sentenceBoundaryEnabled: 'false',
                 wordBoundaryEnabled: 'false'
               },
-              outputFormat: 'webm-24khz-16bit-mono-opus'
+              outputFormat: 'audio-24khz-96kbitrate-mono-mp3'
             }
           }
         }
       });
 
-    // Pure, zero-vocoder-shift prosody (+0Hz pitch) for studio-grade natural voice smoothness
+    // Subtle -1Hz warm studio tone for relaxed, velvety human narration without robotic harshness
     const ssml =
       `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${xmlLang}">` +
       `<voice name="${edgeVoiceName}">` +
-      `<prosody pitch="+0Hz" rate="${rateStr}">${escapeXml(text)}</prosody>` +
+      `<prosody pitch="-1Hz" rate="${rateStr}">${escapeXml(text)}</prosody>` +
       `</voice></speak>`;
 
     const ssmlFrame =
@@ -535,18 +560,18 @@ export class ArabicNeuralTts {
       }
     }
 
-    const edgeVoiceName = isOpenAiVoice ? 'ar-AE-FatimaNeural' : voiceId;
+    const edgeVoiceName = isOpenAiVoice ? 'ar-JO-SanaNeural' : voiceId;
 
     try {
-      const opusBuf = await this.synthesizeEdgeOpusWithRetry(
+      const mp3Buf = await this.synthesizeEdgeOpusWithRetry(
         cleaned,
         edgeVoiceName,
         voiceSettings.rate
       );
-      if (opusBuf.length > 0) {
+      if (mp3Buf.length > 0) {
         const result: SynthesizedSpeechResult = {
-          audioBase64: opusBuf.toString('base64'),
-          mimeType: 'audio/webm'
+          audioBase64: mp3Buf.toString('base64'),
+          mimeType: 'audio/mpeg'
         };
         this.putCache(cacheKey, result);
         return result;

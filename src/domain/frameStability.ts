@@ -77,6 +77,42 @@ export function meanGridDelta(a: Uint8Array, b: Uint8Array): number {
 }
 
 /**
+ * Computes the mean of the K cells with the largest luminance difference using a
+ * zero-allocation fixed-size stack array. Crucial for dark game subtitle boxes where
+ * a brand-new 1-line dialogue changes ~10-20 text cells while 92% of the dark box stays black.
+ */
+export function topCellsMeanDelta(a: Uint8Array, b: Uint8Array, topK = 10): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0 || topK <= 0) return 0;
+
+  const k = Math.min(topK, len);
+  const top = new Uint8Array(k);
+
+  for (let i = 0; i < len; i++) {
+    const diff = Math.abs(a[i] - b[i]);
+    if (diff <= top[0]) continue;
+
+    // Insert into ascending sorted `top` where `top[0]` is always the smallest of the top K
+    top[0] = diff;
+    for (let j = 0; j < k - 1 && top[j] > top[j + 1]; j++) {
+      const tmp = top[j];
+      top[j] = top[j + 1];
+      top[j + 1] = tmp;
+    }
+  }
+
+  let sum = 0;
+  for (let j = 0; j < k; j++) {
+    sum += top[j];
+  }
+  return sum / k;
+}
+
+export function effectiveSubtitleDelta(a: Uint8Array, b: Uint8Array): number {
+  return Math.max(meanGridDelta(a, b), topCellsMeanDelta(a, b, 10) * 0.42);
+}
+
+/**
  * Prevents translating half-printed RPG typewriter animations and eliminates redundant
  * API calls when the player stands still on an already-translated screen, while capping
  * wait time so moving 3D game backgrounds behind subtitles still trigger reliably.
@@ -90,9 +126,9 @@ export class FrameStabilityDetector {
   private consecutiveStabilizing = 0;
 
   constructor(options: FrameStabilityOptions = {}) {
-    this.changeThreshold = options.changeThreshold ?? 4.2;
-    this.settleThreshold = options.settleThreshold ?? 1.6;
-    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 4;
+    this.changeThreshold = options.changeThreshold ?? 3.2;
+    this.settleThreshold = options.settleThreshold ?? 1.5;
+    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 3;
   }
 
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {
@@ -102,12 +138,18 @@ export class FrameStabilityDetector {
       return 'stabilizing';
     }
 
-    const deltaPrev = meanGridDelta(currentGrid, this.previousGrid);
+    const deltaPrev = Math.max(
+      meanGridDelta(currentGrid, this.previousGrid),
+      topCellsMeanDelta(currentGrid, this.previousGrid, 8) * 0.35
+    );
     this.previousGrid = currentGrid;
 
     // Check if frame is identical to the last frame we already translated
     if (this.lastTranslatedGrid) {
-      const deltaFromTranslated = meanGridDelta(currentGrid, this.lastTranslatedGrid);
+      const deltaFromTranslated = effectiveSubtitleDelta(
+        currentGrid,
+        this.lastTranslatedGrid
+      );
       if (deltaFromTranslated < this.changeThreshold) {
         this.consecutiveStabilizing = 0;
         return 'idle';

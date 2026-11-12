@@ -1,7 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ConfigStorePort } from '../../application/ports';
-import { AppSettingsSchema, DEFAULT_APP_SETTINGS } from '../../shared/schemas';
+import {
+  ArabicVoiceIdSchema,
+  AppSettingsSchema,
+  DEFAULT_APP_SETTINGS
+} from '../../shared/schemas';
 import type { AppSettings } from '../../shared/types';
 
 export class JsonConfigStore implements ConfigStorePort {
@@ -14,27 +18,43 @@ export class JsonConfigStore implements ConfigStorePort {
   public async load(): Promise<AppSettings> {
     try {
       const raw = await fs.readFile(this.filePath, 'utf-8');
-      const parsedJson: unknown = JSON.parse(raw);
-      const validated = AppSettingsSchema.safeParse(parsedJson);
+      const parsedObj = JSON.parse(raw) as Record<string, unknown>;
+
+      // Normalize legacy voice IDs before schema validation so user region/glossary are preserved
+      if (parsedObj.voice && typeof parsedObj.voice === 'object') {
+        const v = parsedObj.voice as Record<string, unknown>;
+        if (!ArabicVoiceIdSchema.safeParse(v.voiceId).success) {
+          v.voiceId = 'ar-JO-SanaNeural';
+          v.rate = 0.98;
+        }
+      }
+
+      const validated = AppSettingsSchema.safeParse(parsedObj);
       if (validated.success) {
         const data = validated.data;
-        // Auto-upgrade untouched v1.0 legacy defaults to Open GPT & Next-Gen Smooth Voice
+
         if (data.activeProvider === 'gemini' && !data.credentials.geminiApiKey.trim()) {
           data.activeProvider = 'open_gpt';
         }
-        if (data.credentials.openrouterModel === 'google/gemini-2.5-flash') {
-          data.credentials.openrouterModel = 'openai/gpt-5.4-mini';
+        if (data.watchIntervalMs === 450) {
+          data.watchIntervalMs = 260;
+        }
+        if (data.credentials.openrouterModel === 'openai/gpt-5.4-mini') {
+          data.credentials.openrouterModel = 'google/gemini-2.5-flash';
         }
         if (data.credentials.openaiModel === 'gpt-4o-mini') {
           data.credentials.openaiModel = 'gpt-4.1-mini';
         }
         if (
-          data.voice.voiceId === 'ar-SA-ZariyahNeural' &&
-          Math.abs(data.voice.rate - 1.04) < 0.005
+          (data.voice.voiceId === 'ar-SA-ZariyahNeural' &&
+            Math.abs(data.voice.rate - 1.04) < 0.01) ||
+          (data.voice.voiceId === 'ar-AE-FatimaNeural' &&
+            Math.abs(data.voice.rate - 1.0) < 0.01)
         ) {
-          data.voice.voiceId = 'ar-AE-FatimaNeural';
-          data.voice.rate = 1.0;
+          data.voice.voiceId = 'ar-JO-SanaNeural';
+          data.voice.rate = 0.98;
         }
+
         return data;
       }
       return structuredClone(DEFAULT_APP_SETTINGS);

@@ -51,6 +51,38 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     this.beforeCaptureHook = hook;
   }
 
+  public async getPhysicalCaptureBounds(
+    region: CaptureRegion | null
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    const targetDisplay = this.resolveDisplay(region);
+    const scale = targetDisplay.scaleFactor || 1;
+    const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
+    const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
+    const { safeW, safeH, absScreenX, absScreenY } = this.computeCropGeometry(
+      targetDisplay,
+      region,
+      physWidth,
+      physHeight
+    );
+    return {
+      x: absScreenX,
+      y: absScreenY,
+      width: safeW,
+      height: safeH
+    };
+  }
+
+  public async runWithManualCloakIfSet<T>(work: () => Promise<T>): Promise<T> {
+    const restore = this.beforeCaptureHook ? await this.beforeCaptureHook() : null;
+    try {
+      return await work();
+    } finally {
+      if (restore) {
+        restore();
+      }
+    }
+  }
+
   /**
    * Captures a full-display JPEG snapshot for the Snipping-Tool style Region Selector backdrop.
    * Ensures the user always sees their unobstructed game/desktop clearly while dragging the box,

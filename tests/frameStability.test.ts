@@ -75,4 +75,42 @@ describe('FrameStabilityDetector', () => {
     // Hits maxStabilizingTicks=3 -> forces trigger despite continuous background motion!
     expect(detector.evaluate(moving3)).toBe('trigger');
   });
+
+  it('detects single-line white subtitle changes inside a 92%-static dark game dialogue box', () => {
+    const detector = new FrameStabilityDetector({
+      changeThreshold: 3.2,
+      settleThreshold: 1.5,
+      maxStabilizingTicks: 3
+    });
+
+    const width = 640;
+    const height = 100;
+
+    // Helper: dark box (lum=14) with a single thin white text band on one row
+    const makeDarkSubtitleBox = (xStart: number, xEnd: number, yRow: number): Uint8Array => {
+      const rgba = new Uint8Array(width * height * 4);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const idx = (y * width + x) * 4;
+          const isTextStroke =
+            y >= yRow && y < yRow + 8 && x >= xStart && x < xEnd && (x + y) % 3 === 0;
+          const v = isTextStroke ? 235 : 14;
+          rgba[idx] = v;
+          rgba[idx + 1] = v;
+          rgba[idx + 2] = v;
+          rgba[idx + 3] = 255;
+        }
+      }
+      return computeLuminanceGrid(rgba, width, height);
+    };
+
+    const line1 = makeDarkSubtitleBox(90, 420, 42);
+    detector.markTranslated(line1);
+    expect(detector.evaluate(line1)).toBe('idle');
+
+    // Line 2 replaces Line 1 inside the same dark box (mean delta < 1.5, but topK cells changed!)
+    const line2 = makeDarkSubtitleBox(160, 540, 46);
+    expect(detector.evaluate(line2)).toBe('stabilizing');
+    expect(detector.evaluate(line2)).toBe('trigger');
+  });
 });

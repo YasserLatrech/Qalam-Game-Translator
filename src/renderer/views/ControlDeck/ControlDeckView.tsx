@@ -34,7 +34,8 @@ import type {
   RuntimeSnapshot,
   SampleSceneInput,
   SourceOcrLanguage,
-  SubtitleTextColor
+  SubtitleTextColor,
+  VoiceAudioPayload
 } from '../../../shared/types';
 
 interface ControlDeckViewProps {
@@ -80,52 +81,56 @@ const ARABIC_VOICES: Array<{
   label: string;
 }> = [
   {
-    id: 'ar-AE-FatimaNeural',
-    label: 'فاطمة ستوديو HD — صوت نسائي فائق النعومة والصفاء (مُوصى به)'
+    id: 'ar-JO-SanaNeural',
+    label: 'سَناء ستوديو HD — صوت روائي دافئ وحنون وسريع جداً (مُوصى به)'
+  },
+  {
+    id: 'ar-BH-LailaNeural',
+    label: 'ليلى المخملية HD — نبرة أنثوية هادئة وفائقة النعومة'
   },
   {
     id: 'ar-LB-LaylaNeural',
-    label: 'ليلى روائي HD — صوت تمثيلي عذب ودافئ جداً (للقصص)'
-  },
-  {
-    id: 'ar-DZ-AminaNeural',
-    label: 'أمينة HD — صوت نسائي مغاربي طبيعي وسلس جداً'
+    label: 'ليلى روائي HD — أداء تمثيلي عذب ودافئ (للقصص)'
   },
   {
     id: 'ar-MA-MounaNeural',
     label: 'مُنى HD — صوت نسائي مغربي رقيق وواضح'
   },
   {
-    id: 'ar-KW-NouraNeural',
-    label: 'نورة ستوديو — نبرة عربية هادئة وانسيابية'
-  },
-  {
-    id: 'ar-LY-ImanNeural',
-    label: 'إيمان — صوت أنثوي دافئ ومريح للأذن'
+    id: 'ar-DZ-AminaNeural',
+    label: 'أمينة HD — صوت نسائي مغاربي طبيعي وسلس'
   },
   {
     id: 'ar-SA-ZariyahNeural',
-    label: 'زارية — صوت كلاسيكي دافئ (فصحى)'
+    label: 'زارية HD — صوت عربي فصيح ودافئ'
   },
   {
     id: 'ar-EG-SalmaNeural',
-    label: 'سلمى — نبرة سينمائية هادئة'
+    label: 'سلمى HD — نبرة سينمائية ناعمة وهادئة'
+  },
+  {
+    id: 'ar-AE-FatimaNeural',
+    label: 'فاطمة HD — نبرة عربية صافية وهادئة'
+  },
+  {
+    id: 'ar-KW-NouraNeural',
+    label: 'نورة ستوديو — نبرة عربية انسيابية مريحة'
+  },
+  {
+    id: 'ar-LY-ImanNeural',
+    label: 'إيمان — صوت أنثوي لطيف ومريح للأذن'
   },
   {
     id: 'ar-TN-ReemNeural',
-    label: 'ريم — نبرة مغاربية ناعمة ولطيفة'
-  },
-  {
-    id: 'en-US-EmmaMultilingualNeural',
-    label: 'إيما Multilingual HD — قراءة مزدوجة ناعمة (عربي + إنجليزي)'
+    label: 'ريم — نبرة مغاربية ناعمة'
   },
   {
     id: 'openai-coral',
-    label: 'OpenAI Coral HD — أداء صوتي سينمائي (GPT Audio)'
+    label: 'OpenAI Coral HD — أداء صوتي سينمائي (مفتاح OpenAI)'
   },
   {
     id: 'openai-nova',
-    label: 'OpenAI Nova HD — صوت أنثوي حيوي ناعم (GPT Audio)'
+    label: 'OpenAI Nova HD — صوت أنثوي حيوي ناعم (مفتاح OpenAI)'
   }
 ];
 
@@ -137,9 +142,9 @@ const PROVIDER_CARDS: Array<{
 }> = [
   {
     id: 'open_gpt',
-    title: 'GPT الذكي المفتوح (Open Keys)',
-    badge: 'طبيعي 100%',
-    desc: 'تعريب ألعاب سينمائي سلس 100% عبر GPT-5.4 mini / GPT-4.1 mini بمفاتيحك المفتوحة تلقائياً.'
+    title: 'المحرّك الذكي السريع (Open Keys)',
+    badge: 'أقل من ثانية',
+    desc: 'تعريب ألعاب سينمائي طبيعي 100% بسرعة فائقة (~0.7 ثانية) عبر Gemini 2.5 Flash و GPT-4.1 mini بمفاتيحك المفتوحة تلقائياً.'
   },
   {
     id: 'openai',
@@ -215,52 +220,146 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
   );
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioQueueRef = useRef<VoiceAudioPayload[]>([]);
 
-  // Persistent HTML5 Audio playback listener for Ultra-Smooth Opus/MP3 Arabic Neural TTS
+  // Studio-Mastered HTML5 + WebAudio Playback (Warmth Shelf + Silk De-Esser + Gapless Clause Streaming)
   useEffect(() => {
+    let audioCtx: AudioContext | null = null;
+    let masteringInput: BiquadFilterNode | null = null;
+    let currentSourceNode: MediaElementAudioSourceNode | null = null;
+
+    const ensureStudioMasteringInput = (): {
+      ctx: AudioContext;
+      input: BiquadFilterNode;
+    } | null => {
+      try {
+        if (!audioCtx) {
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (!Ctx) return null;
+          audioCtx = new Ctx();
+
+          // +2.2dB gentle chest warmth at 190Hz
+          const warmth = audioCtx.createBiquadFilter();
+          warmth.type = 'lowshelf';
+          warmth.frequency.value = 190;
+          warmth.gain.value = 2.2;
+
+          // -2.5dB silk de-esser at 5.8kHz to remove digital sibilance on 'س/ص/ش'
+          const deEsser = audioCtx.createBiquadFilter();
+          deEsser.type = 'peaking';
+          deEsser.frequency.value = 5800;
+          deEsser.Q.value = 1.25;
+          deEsser.gain.value = -2.5;
+
+          // Smooth 11.5kHz studio ribbon rolloff
+          const silkTop = audioCtx.createBiquadFilter();
+          silkTop.type = 'lowpass';
+          silkTop.frequency.value = 11500;
+          silkTop.Q.value = 0.7;
+
+          warmth.connect(deEsser);
+          deEsser.connect(silkTop);
+          silkTop.connect(audioCtx.destination);
+          masteringInput = warmth;
+        }
+        if (audioCtx.state === 'suspended') {
+          void audioCtx.resume().catch(() => undefined);
+        }
+        return masteringInput ? { ctx: audioCtx, input: masteringInput } : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const disconnectCurrentSource = () => {
+      if (currentSourceNode) {
+        try {
+          currentSourceNode.disconnect();
+        } catch {
+          // ignore
+        }
+        currentSourceNode = null;
+      }
+    };
+
     const stopCurrentAudio = () => {
+      audioQueueRef.current = [];
       const prev = audioRef.current;
       if (prev) {
         audioRef.current = null;
-        // Micro fade-out prevents speaker click when advancing game lines rapidly
         if (!prev.paused && prev.volume > 0.05) {
           prev.volume = Math.max(0, prev.volume * 0.25);
+          const nodeToFree = currentSourceNode;
+          currentSourceNode = null;
           setTimeout(() => {
             prev.pause();
             prev.src = '';
-          }, 30);
+            try {
+              nodeToFree?.disconnect();
+            } catch {
+              // ignore
+            }
+          }, 28);
         } else {
           prev.pause();
           prev.src = '';
+          disconnectCurrentSource();
         }
+      } else {
+        disconnectCurrentSource();
       }
       setIsSpeaking(false);
     };
 
-    const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
-      stopCurrentAudio();
+    const playSinglePayload = (payload: VoiceAudioPayload) => {
+      disconnectCurrentSource();
       const mime = payload.mimeType ?? 'audio/mpeg';
       const audio = new Audio(`data:${mime};base64,${payload.audioBase64}`);
       audio.volume = Math.max(0, Math.min(1, payload.volume));
+
+      const chain = ensureStudioMasteringInput();
+      if (chain) {
+        try {
+          currentSourceNode = chain.ctx.createMediaElementSource(audio);
+          currentSourceNode.connect(chain.input);
+        } catch {
+          currentSourceNode = null;
+        }
+      }
+
       audioRef.current = audio;
       setIsSpeaking(true);
 
-      audio.onended = () => {
-        if (audioRef.current === audio) {
-          audioRef.current = null;
-          setIsSpeaking(false);
-        }
-      };
-      audio.onerror = () => {
-        if (audioRef.current === audio) {
+      const playNextOrFinish = () => {
+        if (audioRef.current !== audio) return;
+        disconnectCurrentSource();
+        const nextQueued = audioQueueRef.current.shift();
+        if (nextQueued) {
+          playSinglePayload(nextQueued);
+        } else {
           audioRef.current = null;
           setIsSpeaking(false);
         }
       };
 
+      audio.onended = playNextOrFinish;
+      audio.onerror = playNextOrFinish;
+
       void audio.play().catch(() => {
-        setIsSpeaking(false);
+        playNextOrFinish();
       });
+    };
+
+    const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
+      if (payload.append && audioRef.current && !audioRef.current.paused) {
+        audioQueueRef.current.push(payload);
+        return;
+      }
+      stopCurrentAudio();
+      playSinglePayload(payload);
     });
 
     const unsubStop = window.qalamApi.onVoiceStop(() => {
@@ -271,6 +370,10 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
       unsubSpeak();
       unsubStop();
       stopCurrentAudio();
+      if (audioCtx) {
+        void audioCtx.close().catch(() => undefined);
+        audioCtx = null;
+      }
     };
   }, []);
 

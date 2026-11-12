@@ -140,10 +140,12 @@ export function describeOpenGptStatus(settings: AppSettings): OpenGptStatusInfo 
   }
 
   if (hasOpenRouterKey) {
-    const model = settings.credentials.openrouterModel.trim() || 'openai/gpt-5.4-mini';
-    const shortName = model.replace(/^openai\//i, '').toUpperCase();
+    const model = settings.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash';
+    const shortName = model
+      .replace(/^(?:openai|google|anthropic|meta-llama)\//i, '')
+      .toUpperCase();
     return {
-      activeTierLabel: `${shortName} عبر Open Keys`,
+      activeTierLabel: `${shortName} فائق السرعة (Open Keys)`,
       hasOpenAiKey,
       hasOpenRouterKey
     };

@@ -84,23 +84,28 @@ export class OpenGptProvider implements AiTranslatorPort {
         body: {
           model: openAiModel,
           messages,
-          temperature: 0.35,
-          max_tokens: 480,
+          temperature: 0.3,
+          max_tokens: 300,
           response_format: { type: 'json_object' }
         },
-        timeoutMs: 11000
+        timeoutMs: 7500
       });
       if (directResult) {
         return directResult;
       }
     }
 
-    // Tier 2: OpenRouter GPT via Open Keys (explicitly bounded max_tokens: 480)
+    // Tier 2: Sub-Second OpenRouter Cascade (`google/gemini-2.5-flash` ~700ms -> `openai/gpt-4.1-mini` -> `openrouter/free`)
     if (keys.openrouterKey) {
       const preferredOrModel =
-        settings.credentials.openrouterModel.trim() || 'openai/gpt-5.4-mini';
+        settings.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash';
       const candidateModels = Array.from(
-        new Set([preferredOrModel, 'openai/gpt-4.1-mini', 'openrouter/free'])
+        new Set([
+          preferredOrModel,
+          'google/gemini-2.5-flash',
+          'openai/gpt-4.1-mini',
+          'openrouter/free'
+        ])
       );
 
       for (const model of candidateModels) {
@@ -114,10 +119,10 @@ export class OpenGptProvider implements AiTranslatorPort {
           body: {
             model,
             messages,
-            temperature: 0.35,
-            max_tokens: 480
+            temperature: 0.3,
+            max_tokens: 300
           },
-          timeoutMs: 11000
+          timeoutMs: 7500
         });
         if (orResult) {
           return orResult;
@@ -132,10 +137,10 @@ export class OpenGptProvider implements AiTranslatorPort {
         model: 'openai-fast',
         messages,
         reasoning_effort: 'low',
-        temperature: 0.35,
-        max_tokens: 450
+        temperature: 0.3,
+        max_tokens: 300
       },
-      timeoutMs: 9500
+      timeoutMs: 7500
     });
     if (publicGptResult) {
       return publicGptResult;

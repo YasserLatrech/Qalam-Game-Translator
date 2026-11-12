@@ -55,7 +55,7 @@ function Get-OcrEngine([string]$langTag) {
 
   $eng = $null
   if ($cacheKey -eq 'auto') {
-    foreach ($candidate in @('fr-FR', 'en-US')) {
+    foreach ($candidate in @('en-US', 'fr-FR')) {
       $candLang = New-Object Windows.Globalization.Language($candidate)
       if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($candLang)) {
         $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($candLang)
@@ -77,7 +77,70 @@ function Get-OcrEngine([string]$langTag) {
   return $eng
 }
 
-# Trim initial PowerShell startup working set right after loading WinRT metadata
+function Invoke-WinRtOcrFromBytes([byte[]]$imgBytes, [string]$langTag) {
+  $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  $writer = New-Object Windows.Storage.Streams.DataWriter($stream.GetOutputStreamAt(0))
+  $writer.WriteBytes($imgBytes)
+  $null = Await-WinRtOp ($writer.StoreAsync()) ([uint32])
+  $null = Await-WinRtOp ($writer.FlushAsync()) ([bool])
+  $writer.DetachStream() | Out-Null
+  $writer.Dispose()
+  $stream.Seek(0)
+
+  $decoder = Await-WinRtOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $softwareBitmap = Await-WinRtOp ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $bmpWidth = [int]$softwareBitmap.PixelWidth
+  $bmpHeight = [int]$softwareBitmap.PixelHeight
+
+  $engine = Get-OcrEngine $langTag
+  $ocrResult = Await-WinRtOp ($engine.RecognizeAsync($softwareBitmap)) ([Windows.Media.Ocr.OcrResult])
+
+  $linesText = @()
+  $linesMeta = @()
+
+  foreach ($ocrLine in $ocrResult.Lines) {
+    $txt = [string]$ocrLine.Text
+    $linesText += $txt
+
+    $minX = 999999.0
+    $minY = 999999.0
+    $maxR = 0.0
+    $maxB = 0.0
+    foreach ($w in $ocrLine.Words) {
+      $r = $w.BoundingRect
+      if ($r.X -lt $minX) { $minX = $r.X }
+      if ($r.Y -lt $minY) { $minY = $r.Y }
+      if (($r.X + $r.Width) -gt $maxR) { $maxR = $r.X + $r.Width }
+      if (($r.Y + $r.Height) -gt $maxB) { $maxB = $r.Y + $r.Height }
+    }
+    if ($minX -gt 900000) { $minX = 0; $minY = 0 }
+
+    $linesMeta += @{
+      text = $txt
+      x = [int][Math]::Round($minX)
+      y = [int][Math]::Round($minY)
+      w = [int][Math]::Max(0, [Math]::Round($maxR - $minX))
+      h = [int][Math]::Max(0, [Math]::Round($maxB - $minY))
+    }
+  }
+
+  $softwareBitmap.Dispose()
+  $stream.Dispose()
+
+  return @{
+    text = ($linesText -join "`n")
+    bitmapWidth = $bmpWidth
+    bitmapHeight = $bmpHeight
+    lines = $linesMeta
+  }
+}
+
+$jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+$jpegEncoderParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+$jpegEncoderParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 58L)
+
+# Pre-warm default English/Latin OCR dictionary immediately so the first game line takes ~30ms
+try { $null = Get-OcrEngine 'auto' } catch {}
 try { [QalamNativePerf]::TrimMemory() } catch {}
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -87,6 +150,78 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $opCounter++
     $req = $line | ConvertFrom-Json
     $cmd = if ($req.PSObject.Properties['cmd'] -and $req.cmd) { [string]$req.cmd } else { 'ocr' }
+
+    if ($cmd -eq 'ocr_region') {
+      $cx = [int]$req.x
+      $cy = [int]$req.y
+      $cw = [Math]::Max(20, [int]$req.width)
+      $ch = [Math]::Max(20, [int]$req.height)
+      $wantPreview = ($req.PSObject.Properties['includePreview'] -and [bool]$req.includePreview)
+
+      $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
+      $g.Dispose()
+
+      $previewB64 = $null
+      if ($wantPreview) {
+        $tw = [Math]::Min(360, $cw)
+        $th = [Math]::Max(20, [int][Math]::Round(($ch * $tw) / [double]$cw))
+        $thumb = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $gt = [System.Drawing.Graphics]::FromImage($thumb)
+        $gt.DrawImage($bmp, 0, 0, $tw, $th)
+        $gt.Dispose()
+        $msThumb = New-Object System.IO.MemoryStream
+        if ($null -ne $jpegCodec) {
+          $thumb.Save($msThumb, $jpegCodec, $jpegEncoderParams)
+        } else {
+          $thumb.Save($msThumb, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        }
+        $previewB64 = [Convert]::ToBase64String($msThumb.ToArray())
+        $thumb.Dispose()
+        $msThumb.Dispose()
+      }
+
+      $ocrBmp = $bmp
+      $ownsOcrBmp = $false
+      if ($ch -lt 160 -and $cw -lt 1360) {
+        $upW = [Math]::Min(1600, [int][Math]::Round($cw * 1.5))
+        $upH = [Math]::Max(30, [int][Math]::Round($ch * 1.5))
+        $ocrBmp = New-Object System.Drawing.Bitmap($upW, $upH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $gu = [System.Drawing.Graphics]::FromImage($ocrBmp)
+        $gu.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $gu.DrawImage($bmp, 0, 0, $upW, $upH)
+        $gu.Dispose()
+        $ownsOcrBmp = $true
+      }
+
+      # Uncompressed Bmp in RAM avoids 15ms PNG deflate overhead
+      $msOcr = New-Object System.IO.MemoryStream
+      $ocrBmp.Save($msOcr, [System.Drawing.Imaging.ImageFormat]::Bmp)
+      $bmpBytes = $msOcr.ToArray()
+      $msOcr.Dispose()
+      if ($ownsOcrBmp) { $ocrBmp.Dispose() }
+      $bmp.Dispose()
+
+      $ocrOut = Invoke-WinRtOcrFromBytes $bmpBytes ([string]$req.lang)
+      $bmpBytes = $null
+
+      $respDirect = @{
+        id = $req.id
+        ok = $true
+        text = $ocrOut.text
+        bitmapWidth = $ocrOut.bitmapWidth
+        bitmapHeight = $ocrOut.bitmapHeight
+        lines = $ocrOut.lines
+        previewBase64 = $previewB64
+      } | ConvertTo-Json -Compress -Depth 4
+      [Console]::Out.WriteLine($respDirect)
+
+      if (($opCounter % 16) -eq 0) {
+        try { [QalamNativePerf]::TrimMemory() } catch {}
+      }
+      continue
+    }
 
     if ($cmd -eq 'capture') {
       $cx = [int]$req.x
@@ -113,75 +248,27 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         base64 = $b64Out
       } | ConvertTo-Json -Compress
       [Console]::Out.WriteLine($respCap)
-      if (($opCounter % 10) -eq 0) {
+      if (($opCounter % 16) -eq 0) {
         try { [QalamNativePerf]::TrimMemory() } catch {}
       }
       continue
     }
 
     $bytes = [Convert]::FromBase64String([string]$req.base64)
-
-    $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-    $writer = New-Object Windows.Storage.Streams.DataWriter($stream.GetOutputStreamAt(0))
-    $writer.WriteBytes($bytes)
-    $null = Await-WinRtOp ($writer.StoreAsync()) ([uint32])
-    $null = Await-WinRtOp ($writer.FlushAsync()) ([bool])
-    $writer.DetachStream() | Out-Null
-    $writer.Dispose()
-    $stream.Seek(0)
-
-    $decoder = Await-WinRtOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $softwareBitmap = Await-WinRtOp ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $bmpWidth = [int]$softwareBitmap.PixelWidth
-    $bmpHeight = [int]$softwareBitmap.PixelHeight
-
-    $engine = Get-OcrEngine ([string]$req.lang)
-    $ocrResult = Await-WinRtOp ($engine.RecognizeAsync($softwareBitmap)) ([Windows.Media.Ocr.OcrResult])
-
-    $linesText = @()
-    $linesMeta = @()
-
-    foreach ($ocrLine in $ocrResult.Lines) {
-      $txt = [string]$ocrLine.Text
-      $linesText += $txt
-
-      $minX = 999999.0
-      $minY = 999999.0
-      $maxR = 0.0
-      $maxB = 0.0
-      foreach ($w in $ocrLine.Words) {
-        $r = $w.BoundingRect
-        if ($r.X -lt $minX) { $minX = $r.X }
-        if ($r.Y -lt $minY) { $minY = $r.Y }
-        if (($r.X + $r.Width) -gt $maxR) { $maxR = $r.X + $r.Width }
-        if (($r.Y + $r.Height) -gt $maxB) { $maxB = $r.Y + $r.Height }
-      }
-      if ($minX -gt 900000) { $minX = 0; $minY = 0 }
-
-      $linesMeta += @{
-        text = $txt
-        x = [int][Math]::Round($minX)
-        y = [int][Math]::Round($minY)
-        w = [int][Math]::Max(0, [Math]::Round($maxR - $minX))
-        h = [int][Math]::Max(0, [Math]::Round($maxB - $minY))
-      }
-    }
-
-    $softwareBitmap.Dispose()
-    $stream.Dispose()
+    $ocrOut = Invoke-WinRtOcrFromBytes $bytes ([string]$req.lang)
     $bytes = $null
 
     $resp = @{
       id = $req.id
       ok = $true
-      text = ($linesText -join "`n")
-      bitmapWidth = $bmpWidth
-      bitmapHeight = $bmpHeight
-      lines = $linesMeta
+      text = $ocrOut.text
+      bitmapWidth = $ocrOut.bitmapWidth
+      bitmapHeight = $ocrOut.bitmapHeight
+      lines = $ocrOut.lines
     } | ConvertTo-Json -Compress -Depth 4
     [Console]::Out.WriteLine($resp)
 
-    if (($opCounter % 8) -eq 0) {
+    if (($opCounter % 16) -eq 0) {
       try { [QalamNativePerf]::TrimMemory() } catch {}
     }
   } catch {

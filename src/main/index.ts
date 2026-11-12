@@ -16,7 +16,8 @@ import { QuickFreeProvider } from '../infrastructure/providers/quickFreeProvider
 import { JsonConfigStore } from '../infrastructure/storage/jsonConfigStore';
 import {
   ArabicNeuralTts,
-  prepareArabicSpeechText
+  prepareArabicSpeechText,
+  splitArabicIntoSmoothClauses
 } from '../infrastructure/tts/arabicNeuralTts';
 import type {
   ApiResponse,
@@ -108,24 +109,47 @@ async function speakArabicLine(
   const cleaned = rawText.trim();
   if (!cleaned) return false;
 
+  const clauses = splitArabicIntoSmoothClauses(cleaned);
+  if (clauses.length === 0) return false;
+
   const seq = ++speechSeq;
   const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
-  const synthesized = await ttsEngine.synthesizeSmoothAudio(
-    cleaned,
+
+  const firstSynthesized = await ttsEngine.synthesizeSmoothAudio(
+    clauses[0],
     settings.voice,
     openAiKey
   );
-  if (!synthesized || seq !== speechSeq) {
+  if (!firstSynthesized || seq !== speechSeq) {
     return false;
   }
 
-  const payload: VoiceAudioPayload = {
+  const firstPayload: VoiceAudioPayload = {
     id: utteranceId,
-    audioBase64: synthesized.audioBase64,
-    mimeType: synthesized.mimeType,
-    volume: settings.voice.volume
+    audioBase64: firstSynthesized.audioBase64,
+    mimeType: firstSynthesized.mimeType,
+    volume: settings.voice.volume,
+    append: false
   };
-  windowManager.sendToDeck('qalam:tts-speak', payload);
+  windowManager.sendToDeck('qalam:tts-speak', firstPayload);
+
+  if (clauses.length > 1 && seq === speechSeq) {
+    void ttsEngine
+      .synthesizeSmoothAudio(clauses[1], settings.voice, openAiKey)
+      .then((secondSynthesized) => {
+        if (!secondSynthesized || seq !== speechSeq || !windowManager) return;
+        const secondPayload: VoiceAudioPayload = {
+          id: `${utteranceId}-part2`,
+          audioBase64: secondSynthesized.audioBase64,
+          mimeType: secondSynthesized.mimeType,
+          volume: settings.voice.volume,
+          append: true
+        };
+        windowManager.sendToDeck('qalam:tts-speak', secondPayload);
+      })
+      .catch(() => undefined);
+  }
+
   return true;
 }
 
@@ -145,13 +169,19 @@ function restartWatchLoop(): void {
       watchTimer = null;
       return;
     }
-    const baseMs = Math.max(300, service.getSettings().watchIntervalMs);
-    // Adaptive backoff: relax polling to ~850ms when game screen has no changing dialogue
-    const delayMs = idleTicks >= 6 ? Math.max(baseMs, 850) : baseMs;
+    const currSnap = service.getSnapshot();
+    const baseMs = Math.max(180, currSnap.settings.watchIntervalMs);
+    // Fast 95ms settle probe while typewriter text is actively printing; gentle 500ms idle backoff after ~4s static
+    const delayMs =
+      currSnap.overlayState.status === 'stabilizing'
+        ? 95
+        : idleTicks >= 15
+          ? Math.max(baseMs, 500)
+          : baseMs;
 
     watchTimer = setTimeout(async () => {
       const hadActivity = (await service?.pollAutoWatchTick()) ?? false;
-      idleTicks = hadActivity ? 0 : Math.min(20, idleTicks + 1);
+      idleTicks = hadActivity ? 0 : Math.min(25, idleTicks + 1);
       scheduleNext();
     }, delayMs);
   };
@@ -345,7 +375,9 @@ function wireIpcHandlers(): void {
         windowManager!.temporarilyCloakDeckForCapture()
       );
       try {
-        const res = await service.translateCurrentScreen(false);
+        const res = await screenCapture.runWithManualCloakIfSet(() =>
+          service!.translateCurrentScreen(false)
+        );
         return { success: true, data: res };
       } finally {
         screenCapture.setManualCloakHook(null);
@@ -387,17 +419,19 @@ function wireIpcHandlers(): void {
         windowManager?.closeRegionSelectorWindow(Boolean(region));
         if (!service || !windowManager) throw new Error('Not ready');
         if (region) {
+          const smartBounds = windowManager.computeSmartOverlayBoundsForRegion(region);
           const updated = await service.updateSettings({
             captureRegion: region,
+            overlayBounds: smartBounds,
             overlayVisible: true
           });
           windowManager.applyOverlaySettings(updated);
-          // Automatically enable Auto-Watch & run immediate translation so gameplay translates live!
+          // Automatically enable Auto-Watch & run immediate translation (~35ms) so gameplay translates live!
           service.setAutoWatchingState(true);
           restartWatchLoop();
           setTimeout(() => {
             void service?.translateCurrentScreen(false).catch(() => undefined);
-          }, 160);
+          }, 35);
         }
         return { success: true, data: region };
       } catch (err) {
@@ -468,8 +502,8 @@ function wireIpcHandlers(): void {
         const settings = service.getSettings();
         const defaultSample =
           settings.arabicStyle === 'moroccan_darija'
-            ? 'مَرْحَباً بِيكْ فْقَلَمْ، غادِي نَقْرا لِيكْ حِواراتْ اللّعْبَة بْصَوْتْ ناعِمْ وَطَبِيعِي.'
-            : 'أَهْلاً بِكَ فِي قَلَمْ، سَأَقْرَأُ لَكَ حِواراتِ اللُّعْبَةِ بِصَوْتٍ عَرَبِيٍّ ناعِمٍ وَطَبِيعِيٍّ أَثْناءَ اللَّعِب.';
+            ? 'مرحباً بيك فقلم، غادي نقرا ليك حوارات اللعبة بصوت دافئ وسلس وطبيعي.'
+            : 'أهلاً بك في قلم، سأقرأ لك حوارات اللعبة بصوت عربي دافئ وسلس أثناء اللعب.';
         const textToSpeak = sampleText?.trim() || defaultSample;
         const played = await speakArabicLine(`preview-${Date.now()}`, textToSpeak, settings);
         return { success: true, data: played };
@@ -501,6 +535,7 @@ async function bootstrap(): Promise<void> {
   screenCapture = new ElectronScreenCapture((x, y, w, h) =>
     nativeOcr!.captureScreenRegionPng(x, y, w, h)
   );
+  nativeOcr.setPhysicalRegionResolver((r) => screenCapture!.getPhysicalCaptureBounds(r));
 
   const quickFree = new QuickFreeProvider();
   const providers = [
@@ -555,11 +590,14 @@ async function bootstrap(): Promise<void> {
   setupSystemTray(iconPath);
   registerGlobalHotkeys(currentSettings);
 
-  if (currentSettings.voice.enabled) {
-    setTimeout(() => {
+  // Pre-warm RegionSelector (<15ms open), WinRT OCR (~35ms read), and IPv4 Neural TTS (~480ms voice)
+  setTimeout(() => {
+    windowManager?.prewarmRegionSelectorWindow();
+    nativeOcr?.prewarm();
+    if (service?.getSettings().voice.enabled) {
       ttsEngine?.prewarm();
-    }, 450);
-  }
+    }
+  }, 180);
 }
 
 app.on('second-instance', () => {

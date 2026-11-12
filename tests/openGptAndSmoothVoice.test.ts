@@ -6,31 +6,35 @@ import { parseAiStructuredResponse } from '../src/domain/arabicFormatter';
 import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
-import { prepareArabicSpeechText } from '../src/infrastructure/tts/arabicNeuralTts';
+import {
+  prepareArabicSpeechText,
+  splitArabicIntoSmoothClauses
+} from '../src/infrastructure/tts/arabicNeuralTts';
 import { DEFAULT_APP_SETTINGS } from '../src/shared/schemas';
 
 describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
-  it('uses OpenRouter GPT with bounded max_tokens when an Open Key is resolved', async () => {
+  it('uses fast Gemini 2.5 Flash via OpenRouter with compact max_tokens when an Open Key is resolved', async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      expect(parsedBody.model).toBe('openai/gpt-5.4-mini');
-      expect(parsedBody.max_tokens).toBe(480);
+      expect(parsedBody.model).toBe('google/gemini-2.5-flash');
+      expect(parsedBody.max_tokens).toBe(300);
 
       return new Response(
         JSON.stringify({
           choices: [
             {
               message: {
-                content: JSON.stringify({
-                  hasDialogue: true,
-                  kind: 'dialogue',
-                  speaker: 'فيزيمير',
-                  speakerOriginal: 'Vesemir',
-                  arabic: 'خُذ حذرك يا جيرالت! هناك أمرٌ مريب في هذا المكان.',
-                  arabicSpoken: 'خُذْ حِذْرَكَ يا جِيرَالْت، هُناكَ أَمْرٌ مُرِيبٌ فِي هَذا المَكان.',
-                  choices: [],
-                  original: "Stay sharp, Geralt! Something's off here."
-                })
+                content: JSON.stringify([
+                  {
+                    hasDialogue: true,
+                    kind: 'dialogue',
+                    speaker: 'فيزيمير',
+                    speakerOriginal: 'Vesemir',
+                    arabic: 'خُذ حذرك يا جيرالت! هناك أمرٌ مريب في هذا المكان.',
+                    choices: [],
+                    original: "Stay sharp, Geralt! Something's off here."
+                  }
+                ])
               }
             }
           ]
@@ -62,9 +66,6 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     );
 
     expect(res.arabic).toBe('خُذ حذرك يا جيرالت! هناك أمرٌ مريب في هذا المكان.');
-    expect(res.arabicSpoken).toBe(
-      'خُذْ حِذْرَكَ يا جِيرَالْت، هُناكَ أَمْرٌ مُرِيبٌ فِي هَذا المَكان.'
-    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -121,24 +122,41 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
 
     const speech = prepareArabicSpeechText('انتبه — الفخّ أمامك يا جِيرَالْت!');
     expect(speech).toBe('انتبه، الفخّ أمامك يا جِيرَالْت!');
+
+    const clauses = splitArabicIntoSmoothClauses(
+      'خُذ حذرك يا جيرالت! هناك وحشٌ قديم يستيقظ تحت هذه الأطلال المظلمة.'
+    );
+    expect(clauses).toEqual([
+      'خُذ حذرك يا جيرالت!',
+      'هناك وحشٌ قديم يستيقظ تحت هذه الأطلال المظلمة.'
+    ]);
   });
 
-  it('auto-upgrades untouched v1.0 settings to open_gpt and Vivienne Multilingual HD at 1.0x', async () => {
+  it('auto-upgrades untouched settings to open_gpt, fast 260ms watch, and Sana Studio HD at 0.98x while preserving captureRegion', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qalam-cfg-test-'));
     try {
       const legacyJson = {
         ...DEFAULT_APP_SETTINGS,
         activeProvider: 'gemini',
+        watchIntervalMs: 450,
+        captureRegion: {
+          displayId: 101,
+          x: 6,
+          y: 644,
+          width: 1274,
+          height: 114,
+          scaleFactor: 1
+        },
         credentials: {
           ...DEFAULT_APP_SETTINGS.credentials,
           geminiApiKey: '',
-          openrouterModel: 'google/gemini-2.5-flash',
+          openrouterModel: 'openai/gpt-5.4-mini',
           openaiModel: 'gpt-4o-mini'
         },
         voice: {
           ...DEFAULT_APP_SETTINGS.voice,
-          voiceId: 'ar-SA-ZariyahNeural',
-          rate: 1.04
+          voiceId: 'fr-FR-VivienneMultilingualNeural',
+          rate: 1.0
         }
       };
       await fs.writeFile(
@@ -150,10 +168,12 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       const store = new JsonConfigStore(tempDir);
       const loaded = await store.load();
       expect(loaded.activeProvider).toBe('open_gpt');
-      expect(loaded.credentials.openrouterModel).toBe('openai/gpt-5.4-mini');
+      expect(loaded.watchIntervalMs).toBe(260);
+      expect(loaded.captureRegion?.width).toBe(1274);
+      expect(loaded.credentials.openrouterModel).toBe('google/gemini-2.5-flash');
       expect(loaded.credentials.openaiModel).toBe('gpt-4.1-mini');
-      expect(loaded.voice.voiceId).toBe('ar-AE-FatimaNeural');
-      expect(loaded.voice.rate).toBe(1.0);
+      expect(loaded.voice.voiceId).toBe('ar-JO-SanaNeural');
+      expect(loaded.voice.rate).toBe(0.98);
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true });
     }

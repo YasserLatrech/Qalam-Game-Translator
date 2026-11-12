@@ -198,14 +198,36 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
   const fenceMatch = withoutThinking.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenceMatch ? fenceMatch[1].trim() : withoutThinking;
 
-  // Locate outermost JSON object braces
+  // Locate outermost JSON object `{...}` or single-element JSON array `[{...}]`
+  const firstBracket = candidate.indexOf('[');
+  const lastBracket = candidate.lastIndexOf(']');
   const firstBrace = candidate.indexOf('{');
   const lastBrace = candidate.lastIndexOf('}');
+
+  if (
+    firstBracket !== -1 &&
+    lastBracket > firstBracket &&
+    (firstBrace === -1 || firstBracket < firstBrace)
+  ) {
+    try {
+      const parsedArr: unknown = JSON.parse(candidate.slice(firstBracket, lastBracket + 1));
+      if (Array.isArray(parsedArr) && parsedArr.length > 0) {
+        const validatedArrItem = AiStructuredPayloadSchema.safeParse(parsedArr[0]);
+        if (validatedArrItem.success) {
+          return validatedArrItem.data;
+        }
+      }
+    } catch {
+      // Fall through to object brace extraction
+    }
+  }
+
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     const jsonSlice = candidate.slice(firstBrace, lastBrace + 1);
     try {
       const rawObj: unknown = JSON.parse(jsonSlice);
-      const validated = AiStructuredPayloadSchema.safeParse(rawObj);
+      const unwrapped = Array.isArray(rawObj) && rawObj.length > 0 ? rawObj[0] : rawObj;
+      const validated = AiStructuredPayloadSchema.safeParse(unwrapped);
       if (validated.success) {
         return validated.data;
       }

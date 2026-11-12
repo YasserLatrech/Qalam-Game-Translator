@@ -49,16 +49,17 @@ export const SubtitleTextColorSchema = z.enum([
 export const SourceOcrLanguageSchema = z.enum(['auto', 'en-US', 'fr-FR']);
 
 export const ArabicVoiceIdSchema = z.enum([
-  'ar-AE-FatimaNeural',
+  'ar-JO-SanaNeural',
+  'ar-BH-LailaNeural',
   'ar-LB-LaylaNeural',
-  'ar-DZ-AminaNeural',
-  'ar-MA-MounaNeural',
-  'ar-KW-NouraNeural',
-  'ar-LY-ImanNeural',
   'ar-SA-ZariyahNeural',
   'ar-EG-SalmaNeural',
+  'ar-MA-MounaNeural',
+  'ar-AE-FatimaNeural',
+  'ar-DZ-AminaNeural',
+  'ar-KW-NouraNeural',
+  'ar-LY-ImanNeural',
   'ar-TN-ReemNeural',
-  'en-US-EmmaMultilingualNeural',
   'openai-coral',
   'openai-nova'
 ]);
@@ -114,7 +115,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   arabicStyle: 'cinematic_fusha',
   gameGenre: 'rpg_fantasy',
   sourceLanguage: 'auto',
-  watchIntervalMs: 450,
+  watchIntervalMs: 260,
   captureRegion: null,
   overlayBounds: null,
   overlayVisible: true,
@@ -125,7 +126,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     groqApiKey: '',
     groqModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
     openrouterApiKey: '',
-    openrouterModel: 'openai/gpt-5.4-mini',
+    openrouterModel: 'google/gemini-2.5-flash',
     openaiApiKey: '',
     openaiModel: 'gpt-4.1-mini',
     deepseekApiKey: '',
@@ -149,9 +150,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   voice: {
     enabled: true,
-    voiceId: 'ar-AE-FatimaNeural',
+    voiceId: 'ar-JO-SanaNeural',
     volume: 0.9,
-    rate: 1.0,
+    rate: 0.98,
     readChoices: false
   },
   hotkeys: {
@@ -171,7 +172,7 @@ export const AppSettingsSchema = z.object({
   arabicStyle: ArabicStyleModeSchema.default(DEFAULT_APP_SETTINGS.arabicStyle),
   gameGenre: GameGenrePresetSchema.default(DEFAULT_APP_SETTINGS.gameGenre),
   sourceLanguage: SourceOcrLanguageSchema.default(DEFAULT_APP_SETTINGS.sourceLanguage),
-  watchIntervalMs: z.number().min(250).max(5000).default(DEFAULT_APP_SETTINGS.watchIntervalMs),
+  watchIntervalMs: z.number().min(180).max(5000).default(DEFAULT_APP_SETTINGS.watchIntervalMs),
   captureRegion: CaptureRegionSchema.nullable().default(null),
   overlayBounds: OverlayBoundsSchema.nullable().default(null),
   overlayVisible: z.boolean().default(true),
@@ -183,7 +184,7 @@ export const AppSettingsSchema = z.object({
       groqApiKey: z.string().default(''),
       groqModel: z.string().default('meta-llama/llama-4-scout-17b-16e-instruct'),
       openrouterApiKey: z.string().default(''),
-      openrouterModel: z.string().default('openai/gpt-5.4-mini'),
+      openrouterModel: z.string().default('google/gemini-2.5-flash'),
       openaiApiKey: z.string().default(''),
       openaiModel: z.string().default('gpt-4.1-mini'),
       deepseekApiKey: z.string().default(''),
@@ -211,9 +212,9 @@ export const AppSettingsSchema = z.object({
   voice: z
     .object({
       enabled: z.boolean().default(true),
-      voiceId: ArabicVoiceIdSchema.default('ar-AE-FatimaNeural'),
+      voiceId: ArabicVoiceIdSchema.default('ar-JO-SanaNeural'),
       volume: z.number().min(0).max(1).default(0.9),
-      rate: z.number().min(0.7).max(1.5).default(1.0),
+      rate: z.number().min(0.7).max(1.5).default(0.98),
       readChoices: z.boolean().default(false)
     })
     .default(DEFAULT_APP_SETTINGS.voice),
