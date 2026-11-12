@@ -41,19 +41,19 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '5px 12px',
+            padding: '7px 14px',
             marginBottom: '6px',
-            borderRadius: '6px',
-            background: 'rgba(12, 14, 18, 0.94)',
-            border: '1px solid rgba(255, 176, 32, 0.55)',
-            color: '#FFB020',
-            fontSize: '12px',
+            borderRadius: '8px',
+            background: 'rgba(16, 17, 20, 0.94)',
+            border: '1px solid rgba(255, 255, 255, 0.22)',
+            color: '#F3F4F6',
+            fontSize: '14.5px',
             fontWeight: 600,
             WebkitAppRegion: 'drag'
           } as React.CSSProperties}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-            <Move size={14} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Move size={16} />
             <span>اسحب لتحريك مكان الترجمة أو غيّر حجم الإطار من الحواف</span>
           </div>
 
@@ -65,20 +65,20 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
                 WebkitAppRegion: 'no-drag',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
-                padding: '3px 10px',
-                borderRadius: '4px',
-                border: '1px solid #FFB020',
-                background: '#FFB020',
-                color: '#0B0C0E',
+                gap: '6px',
+                padding: '5px 12px',
+                borderRadius: '6px',
+                border: 'none',
+                background: '#F3F4F6',
+                color: '#101114',
                 fontWeight: 700,
-                fontSize: '11px',
+                fontSize: '13.5px',
                 cursor: 'pointer'
               } as React.CSSProperties
             }
           >
-            <Lock size={12} />
-            <span>قفل الماوس للعبة (Alt+L)</span>
+            <Lock size={14} />
+            <span>تثبيت للّعبة (Alt+L)</span>
           </button>
         </div>
       )}

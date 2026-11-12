@@ -175,7 +175,7 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
               textShadow: '0 2px 6px rgba(0,0,0,0.95)'
             }}
           >
-            <bdi dir="rtl">{current.speaker ?? current.speakerOriginal}</bdi>
+            <bdi dir="auto">{current.speaker ?? current.speakerOriginal}</bdi>
             {appearance.showSpeakerOriginal &&
               current.speaker &&
               current.speakerOriginal &&

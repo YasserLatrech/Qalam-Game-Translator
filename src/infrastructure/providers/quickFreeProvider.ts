@@ -1,4 +1,10 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
+import {
+  extractProperNamesFromDialogue,
+  hasExactPhoneticOverride,
+  repairOcrPunctuationAndSpacing,
+  transliterateLatinNameToArabic
+} from '../../domain/dialogueTextNormalizer';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AppSettings, GlossaryEntry } from '../../shared/types';
 
@@ -7,6 +13,84 @@ interface MyMemoryApiResponse {
     translatedText?: string;
   };
   responseStatus?: number | string;
+}
+
+interface NameCarrierPair {
+  en: string;
+  ar: string;
+}
+
+const MALE_CARRIERS: NameCarrierPair[] = [
+  { en: 'Tariq', ar: 'طارق' },
+  { en: 'Mazen', ar: 'مازن' },
+  { en: 'Nabil', ar: 'نبيل' },
+  { en: 'Yasser', ar: 'ياسر' },
+  { en: 'Khaled', ar: 'خالد' },
+  { en: 'Fares', ar: 'فارس' }
+];
+
+const FEMALE_CARRIERS: NameCarrierPair[] = [
+  { en: 'Samira', ar: 'سميرة' },
+  { en: 'Nadia', ar: 'نادية' },
+  { en: 'Salma', ar: 'سلمى' },
+  { en: 'Karima', ar: 'كريمة' }
+];
+
+const KNOWN_FEMALE_NAMES = new Set([
+  'grace',
+  'faith',
+  'hope',
+  'rose',
+  'ciri',
+  'yennefer',
+  'triss',
+  'melina',
+  'ranni',
+  'malenia',
+  'sadie',
+  'claire',
+  'ada',
+  'jill',
+  'aerith',
+  'tifa',
+  'shadowheart',
+  'karlach',
+  'panam',
+  'judy',
+  'ellie',
+  'abby',
+  'freya',
+  'lara',
+  'chloe',
+  'maxine',
+  'may',
+  'june',
+  'april',
+  'dawn'
+]);
+
+function isLikelyFemaleProperName(name: string, glossary: GlossaryEntry[]): boolean {
+  const lower = name.trim().toLowerCase();
+  const gloss = glossary.find((g) => g.source.trim().toLowerCase() === lower);
+  if (gloss?.genderHint === 'female') return true;
+  if (gloss?.genderHint === 'male') return false;
+
+  const firstWord = lower.split(/\s+/)[0] ?? '';
+  if (firstWord === 'lady' || firstWord === 'queen' || firstWord === 'princess' || firstWord === 'sister' || firstWord === 'mother' || firstWord === 'mrs' || firstWord === 'ms') {
+    return true;
+  }
+  if (KNOWN_FEMALE_NAMES.has(firstWord)) {
+    return true;
+  }
+  // Names ending in -a / -ia (except common male exceptions like Joshua, Luca, Ezra, Akira)
+  if (
+    firstWord.length >= 4 &&
+    /(?:ia|na|la|ra|sa|ta|da|eva|ina|ella)$/.test(firstWord) &&
+    !['joshua', 'akira', 'nikola', 'ezra', 'luca'].includes(firstWord)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function extractDialogueAndChoicesFromPrompt(userPrompt: string): {
@@ -45,6 +129,8 @@ function escapeRegExp(str: string): string {
 
 export class QuickFreeProvider implements AiTranslatorPort {
   public readonly id = 'quick_free' as const;
+  private readonly properNameCache = new Map<string, string>();
+  private readonly knownCharacterNames = new Set<string>();
 
   public supportsVision(): boolean {
     return false;
@@ -60,6 +146,23 @@ export class QuickFreeProvider implements AiTranslatorPort {
       'VISION_UNSUPPORTED',
       'الوضع السريع يعتمد على القراءة النصية المحلية'
     );
+  }
+
+  private rememberCharacterName(rawName: string): void {
+    const cleaned = rawName.trim();
+    if (!cleaned || cleaned.length < 2 || cleaned.length > 28) return;
+    if (this.knownCharacterNames.size >= 80) {
+      const first = this.knownCharacterNames.values().next().value;
+      if (first !== undefined) {
+        this.knownCharacterNames.delete(first);
+      }
+    }
+    this.knownCharacterNames.add(cleaned);
+    for (const part of cleaned.split(/\s+/)) {
+      if (/^[A-ZÀ-Ý][a-zà-ÿ]{2,}$/.test(part)) {
+        this.knownCharacterNames.add(part);
+      }
+    }
   }
 
   private async callGoogleGtx(maskedText: string, sourceLang: string): Promise<string> {
@@ -124,21 +227,108 @@ export class QuickFreeProvider implements AiTranslatorPort {
     return translated;
   }
 
+  /**
+   * Transliterates a Proper Name (`Price`, `Soap`, `Dutch`, `Grace`, `Arthur Morgan`)
+   * into Arabic without ever translating it as a literal common noun (`سعر`, `صابون`, `هولندي`).
+   */
+  public async transliterateProperName(
+    rawName: string,
+    settings: AppSettings
+  ): Promise<string> {
+    const cleaned = rawName.replace(/['’]s$/i, '').trim();
+    if (!cleaned) return '';
+
+    // Already Arabic?
+    if (/[\u0600-\u06FF]/.test(cleaned)) {
+      return cleaned;
+    }
+
+    // 1. User Glossary takes top priority
+    const glossHit = settings.glossary.find(
+      (g) => g.source.trim().toLowerCase() === cleaned.toLowerCase()
+    );
+    if (glossHit) {
+      return glossHit.target.trim();
+    }
+
+    // 2. Cache check
+    const cacheKey = cleaned.toLowerCase();
+    const cached = this.properNameCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    // 3. Multi-word or single-word exact phonetic override check
+    const words = cleaned.split(/\s+/);
+    if (words.every((w) => hasExactPhoneticOverride(w))) {
+      const exact = words.map((w) => transliterateLatinNameToArabic(w)).join(' ');
+      this.properNameCache.set(cacheKey, exact);
+      return exact;
+    }
+
+    // 4. Honorifics/titles ("Captain Price", "Lady Dimitrescu") -> title + name
+    const titlePrefixRx =
+      /^(Captain|Capt\.?|Doctor|Dr\.?|General|Gen\.?|Commander|Lord|Lady|Sir|King|Queen|Father|Mother|Sister|Brother|Agent|Detective|Officer|Sergeant|Sgt\.?|Lieutenant|Lt\.?)\s+(.+)$/i;
+    const titleMatch = cleaned.match(titlePrefixRx);
+    if (titleMatch) {
+      const arabicTitle = transliterateLatinNameToArabic(titleMatch[1]);
+      const arabicRest = await this.transliterateProperName(titleMatch[2], settings);
+      const full = `${arabicTitle} ${arabicRest}`.trim();
+      this.properNameCache.set(cacheKey, full);
+      return full;
+    }
+
+    // 5. Query GTX with "Mr. <Name>" so GTX treats it as a person's name rather than a common noun;
+    //    if GTX still attaches definite article "ال" (common-noun symptom like "السيد الصابون"),
+    //    use our clean phonetic transliterator instead.
+    const titleCaseName = words
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join(' ');
+
+    let arabicName = '';
+    try {
+      const gtxRaw = await this.callGoogleGtx(`Mr. ${titleCaseName}`, 'en');
+      const stripped = gtxRaw
+        .replace(/^(?:السيد|السيدة|مستر)\s+/u, '')
+        .replace(/[.،!؟]/g, '')
+        .trim();
+
+      const sourceStartsWithAl = /^(?:al|el)[-\s]/i.test(cleaned);
+      if (stripped && (sourceStartsWithAl || !stripped.startsWith('ال'))) {
+        arabicName = stripped;
+      } else {
+        arabicName = transliterateLatinNameToArabic(titleCaseName);
+      }
+    } catch {
+      arabicName = transliterateLatinNameToArabic(titleCaseName);
+    }
+
+    if (this.properNameCache.size >= 128) {
+      const oldest = this.properNameCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.properNameCache.delete(oldest);
+      }
+    }
+    this.properNameCache.set(cacheKey, arabicName);
+    return arabicName;
+  }
+
   private async translateSingleSegment(
     text: string,
     settings: AppSettings
   ): Promise<string> {
-    const trimmed = text.trim();
-    if (!trimmed) return '';
+    const repaired = repairOcrPunctuationAndSpacing(text);
+    if (!repaired) return '';
 
-    // Protect game button tokens like [RB], [E], [L1] and custom glossary terms before MT
+    // 1. Protect game button tokens like [RB], [E], [L1]
     const protectedTokens: string[] = [];
-    let masked = trimmed.replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, (match) => {
+    let masked = repaired.replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, (match) => {
       const idx = protectedTokens.length;
       protectedTokens.push(match);
       return `⟦${idx}⟧`;
     });
 
+    // 2. Apply custom glossary entries
     const sortedGlossary: GlossaryEntry[] = [...settings.glossary].sort(
       (a, b) => b.source.length - a.source.length
     );
@@ -152,6 +342,44 @@ export class QuickFreeProvider implements AiTranslatorPort {
         protectedTokens.push(tgt);
         return `⟦${idx}⟧`;
       });
+    }
+
+    // 3. Detect Capitalized Proper Names inside the sentence and swap them with unambiguous
+    //    gender-matched Arabic-friendly Name Carriers so vocative "يا", verb gender, and
+    //    possessive "'s" ("Rose's camp" -> "معسكر روز") translate with 100% natural grammar!
+    const detectedNames = extractProperNamesFromDialogue(
+      masked,
+      this.knownCharacterNames
+    ).sort((a, b) => b.length - a.length);
+
+    const carrierSubstitutions: Array<{ carrierAr: string; targetAr: string }> = [];
+    let maleIdx = 0;
+    let femaleIdx = 0;
+
+    for (const properName of detectedNames) {
+      const isFemale = isLikelyFemaleProperName(properName, settings.glossary);
+      const pool = isFemale ? FEMALE_CARRIERS : MALE_CARRIERS;
+
+      let chosen: NameCarrierPair | null = null;
+      while ((isFemale ? femaleIdx : maleIdx) < pool.length) {
+        const candidate = pool[isFemale ? femaleIdx++ : maleIdx++];
+        if (!new RegExp(`\\b${candidate.en}\\b`, 'i').test(masked)) {
+          chosen = candidate;
+          break;
+        }
+      }
+      if (!chosen) continue;
+
+      const nameRx = new RegExp(`\\b${escapeRegExp(properName)}(['’]s)?\\b`, 'g');
+      if (!nameRx.test(masked)) continue;
+
+      const targetAr = await this.transliterateProperName(properName, settings);
+      this.rememberCharacterName(properName);
+
+      masked = masked.replace(nameRx, (_full, possessiveSuffix?: string) =>
+        possessiveSuffix ? `${chosen!.en}'s` : chosen!.en
+      );
+      carrierSubstitutions.push({ carrierAr: chosen.ar, targetAr });
     }
 
     const gtxSourceLang =
@@ -178,6 +406,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
       }
     }
 
+    // Restore Proper Name transliterations from carriers
+    for (const sub of carrierSubstitutions) {
+      translated = translated.replace(new RegExp(escapeRegExp(sub.carrierAr), 'g'), sub.targetAr);
+    }
+
     // Restore protected button tokens & glossary replacements
     translated = translated.replace(/⟦\s*(\d+)\s*⟧/g, (_, numStr: string) => {
       const idx = Number.parseInt(numStr, 10);
@@ -194,7 +427,17 @@ export class QuickFreeProvider implements AiTranslatorPort {
   ): Promise<AiStructuredPayload> {
     const { speaker, dialogue, choices } = extractDialogueAndChoicesFromPrompt(userPrompt);
 
-    const [arabicDialogue, translatedChoices, translatedSpeaker] = await Promise.all([
+    if (speaker) {
+      this.rememberCharacterName(speaker);
+    }
+
+    const translatedSpeakerPromise =
+      speaker && speaker.length >= 2 && speaker.length <= 28
+        ? this.transliterateProperName(speaker, settings).catch(() => speaker)
+        : Promise.resolve(speaker);
+
+    const [translatedSpeaker, arabicDialogue, translatedChoices] = await Promise.all([
+      translatedSpeakerPromise,
       dialogue.trim() ? this.translateSingleSegment(dialogue, settings) : Promise.resolve(''),
       Promise.all(
         choices.map(async (c, index) => ({
@@ -202,10 +445,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
           arabic: await this.translateSingleSegment(c, settings),
           original: c
         }))
-      ),
-      speaker && speaker.length >= 2 && speaker.length <= 28
-        ? this.translateSingleSegment(speaker, settings).catch(() => speaker)
-        : Promise.resolve(speaker)
+      )
     ]);
 
     return {

@@ -111,19 +111,19 @@ export const RegionSelectorView: React.FC = () => {
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
-          padding: '10px 20px',
-          borderRadius: '8px',
-          background: 'rgba(11, 12, 15, 0.94)',
-          border: '1px solid #FFB020',
-          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.7)',
-          color: '#F4F2EC',
-          fontSize: '14px',
+          padding: '12px 24px',
+          borderRadius: '12px',
+          background: 'rgba(16, 17, 20, 0.95)',
+          border: '1px solid rgba(255, 255, 255, 0.22)',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.7)',
+          color: '#F3F4F6',
+          fontSize: '16.5px',
           fontWeight: 600,
           pointerEvents: 'none'
         }}
       >
-        <Crosshair size={18} color="#FFB020" />
-        <span>اسحب بالماوس حول صندوق حوار اللعبة لتحديده بدقة</span>
+        <Crosshair size={20} color="#34D399" />
+        <span>اسحب بالماوس حول صندوق حوار اللعبة لتحديده</span>
         <span className="kbd-badge">Esc للإلغاء</span>
       </div>
 

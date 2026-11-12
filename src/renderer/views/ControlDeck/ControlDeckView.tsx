@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -9,13 +9,17 @@ import {
   EyeOff,
   History,
   Lock,
+  Minus,
   Play,
   Plus,
   Radio,
-  Sliders,
-  Sparkles,
+  Settings2,
+  Square,
   Trash2,
   Unlock,
+  Volume2,
+  VolumeX,
+  X,
   Zap
 } from 'lucide-react';
 import { SubtitleRendererCard } from '../../components/SubtitleRendererCard';
@@ -24,10 +28,12 @@ import type {
   AppSettings,
   ArabicFontFamily,
   ArabicStyleMode,
+  ArabicVoiceId,
   GameGenrePreset,
   OverlayTheme,
   RuntimeSnapshot,
   SampleSceneInput,
+  SourceOcrLanguage,
   SubtitleTextColor
 } from '../../../shared/types';
 
@@ -35,22 +41,30 @@ interface ControlDeckViewProps {
   snapshot: RuntimeSnapshot;
 }
 
-type DeckTab = 'studio' | 'providers' | 'glossary' | 'history';
+type AdvancedModalTab = 'providers' | 'glossary' | 'history';
 
 const SAMPLE_SCENES: SampleSceneInput[] = [
   {
     id: 'witcher_rpg',
     title: 'مشهد فانتازيا (RPG)',
     genre: 'rpg_fantasy',
-    speakerOriginal: 'VESEMIR',
+    speakerOriginal: 'Vesemir',
     originalText:
       'Keep your silver blade drawn, Geralt! Hold [RB] to parry its claws before it lunges from the mist.'
+  },
+  {
+    id: 'rdr_names',
+    title: 'حوار شخصيات وأسماء',
+    genre: 'general',
+    speakerOriginal: 'Arthur Morgan',
+    originalText:
+      'Wait... Grace, listen to me. We need to move before dawn, Dutch, before Bill spots us.'
   },
   {
     id: 'vn_choices',
     title: 'حوار مع خيارات للاعب',
     genre: 'visual_novel',
-    speakerOriginal: 'TAKEMURA',
+    speakerOriginal: 'Takemura',
     originalText:
       'Guards have sealed the main bridge. How do we infiltrate the upper tower?',
     choicesOriginal: [
@@ -58,22 +72,32 @@ const SAMPLE_SCENES: SampleSceneInput[] = [
       'Give me a rifle — I will clear a path.',
       'Wait until midnight for the shift change.'
     ]
+  }
+];
+
+const ARABIC_VOICES: Array<{
+  id: ArabicVoiceId;
+  label: string;
+}> = [
+  {
+    id: 'ar-SA-ZariyahNeural',
+    label: 'زارية — صوت نسائي ناعم ودافئ (مُوصى به)'
   },
   {
-    id: 'scifi_tactical',
-    title: 'أكشن وخيال علمي',
-    genre: 'action_scifi',
-    speakerOriginal: 'OTACON',
-    originalText:
-      'Snake, thermal sensors sweep this corridor every 8 seconds! Stay low and head for Sector B-4.'
+    id: 'ar-MA-MounaNeural',
+    label: 'مُنى — صوت نسائي مغربي رقيق وواضح'
   },
   {
-    id: 'horror_scene',
-    title: 'رعب وغموض',
-    genre: 'horror_mystery',
-    speakerOriginal: 'LEON',
-    originalText:
-      'The whole square just went dead silent... Whatever rang that church bell is not human.'
+    id: 'ar-EG-SalmaNeural',
+    label: 'سلمى — نبرة سينمائية هادئة'
+  },
+  {
+    id: 'ar-LB-LaylaNeural',
+    label: 'ليلى — صوت روائي عذب (شامي)'
+  },
+  {
+    id: 'ar-AE-FatimaNeural',
+    label: 'فاطمة — نبرة صافية وواضحة'
   }
 ];
 
@@ -84,46 +108,46 @@ const PROVIDER_CARDS: Array<{
   desc: string;
 }> = [
   {
+    id: 'quick_free',
+    title: 'تلقائي مجاني (بدون مفتاح)',
+    badge: 'يعمل فوراً',
+    desc: 'يقرأ شاشة اللعبة مباشرة ويترجم فوراً بدون أي تسجيل أو مفاتيح.'
+  },
+  {
     id: 'gemini',
     title: 'Google Gemini Vision',
-    badge: 'مُوصى به • مفتاح مجاني',
-    desc: 'يقرأ شاشة اللعبة مباشرة بالصورة (Vision) ويفهم المتحدث والخيارات بأعلى دقة عربية.'
+    badge: 'مفتاح مجاني',
+    desc: 'يقرأ شاشة اللعبة بالصورة مباشرة ويفهم المتحدث والسياق بدقة سينمائية.'
   },
   {
     id: 'groq',
-    title: 'Groq Cloud (Llama 4 Vision)',
-    badge: 'سرعة خارقة ~250ms • مجاني',
-    desc: 'استجابة شبه فورية أثناء اللعب السريع مع دعم قراءة الشاشة المباشرة.'
+    title: 'Groq (Llama 4 Vision)',
+    badge: 'سريع جداً',
+    desc: 'استجابة شبه لحظية أثناء اللعب السريع.'
   },
   {
     id: 'openrouter',
     title: 'OpenRouter AI',
     badge: 'كل الموديلات',
-    desc: 'بوابة موحّدة لتشغيل Gemini و Claude و GPT-4o والموديلات المجانية.'
+    desc: 'لتشغيل Gemini و Claude و GPT-4o بمفتاح واحد.'
   },
   {
     id: 'openai',
-    title: 'OpenAI (GPT-4o mini / 4o)',
-    badge: 'Vision مدعوم',
-    desc: 'دقة ممتازة في قراءة الخطوط المزخرفة والحوارات الأدبية المعقدة.'
+    title: 'OpenAI (GPT-4o mini)',
+    badge: 'Vision',
+    desc: 'دقة عالية في الحوارات الأدبية والخطوط المزخرفة.'
   },
   {
     id: 'deepseek',
-    title: 'DeepSeek V3 + Windows OCR',
-    badge: 'سياق أدبي قوي',
-    desc: 'يجمع بين قارئ ويندوز السريع (<50ms) وصياغة DeepSeek الأدبية العميقة.'
+    title: 'DeepSeek V3',
+    badge: 'سياق أدبي',
+    desc: 'صياغة عربية بليغة مع قارئ شاشة ويندوز السريع.'
   },
   {
     id: 'ollama',
-    title: 'Ollama المحلي (بدون إنترنت)',
-    badge: '100% Offline',
-    desc: 'تشغيل محلي بالكامل على جهازك عبر موديلات مثل gemma3 أو qwen2.5vl.'
-  },
-  {
-    id: 'quick_free',
-    title: 'الوضع السريع المجاني بدون مفتاح',
-    badge: 'يعمل فوراً',
-    desc: 'يعتمد على قارئ شاشة ويندوز المدمج + ترجمة فورية مجانية بدون أي إعداد.'
+    title: 'Ollama محلي (Offline)',
+    badge: 'بدون إنترنت',
+    desc: 'تشغيل محلي على جهازك عبر gemma3 أو qwen2.5vl.'
   }
 ];
 
@@ -131,24 +155,121 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
   const { settings, isAutoWatching, overlayState, history, lastCaptureDataUrl } =
     snapshot;
 
-  const [activeTab, setActiveTab] = useState<DeckTab>('studio');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedTab, setAdvancedTab] = useState<AdvancedModalTab>('providers');
+  const [sampleIdx, setSampleIdx] = useState(0);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
+  const [isTestingConn, setIsTestingConn] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
-  const [isTestingConn, setIsTestingConn] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Glossary form state
   const [newSourceTerm, setNewSourceTerm] = useState('');
   const [newTargetTerm, setNewTargetTerm] = useState('');
-  const [newGenderHint, setNewGenderHint] = useState<'male' | 'female' | 'neutral'>('neutral');
+  const [newGenderHint, setNewGenderHint] = useState<'male' | 'female' | 'neutral'>(
+    'neutral'
+  );
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Persistent HTML5 Audio playback listener for Feminine Arabic TTS
+  useEffect(() => {
+    const stopCurrentAudio = () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+        audioRef.current = null;
+      }
+      setIsSpeaking(false);
+    };
+
+    const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
+      stopCurrentAudio();
+      const audio = new Audio(`data:audio/mpeg;base64,${payload.audioBase64}`);
+      audio.volume = Math.max(0, Math.min(1, payload.volume));
+      audioRef.current = audio;
+      setIsSpeaking(true);
+
+      audio.onended = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setIsSpeaking(false);
+        }
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setIsSpeaking(false);
+        }
+      };
+
+      void audio.play().catch(() => {
+        setIsSpeaking(false);
+      });
+    });
+
+    const unsubStop = window.qalamApi.onVoiceStop(() => {
+      stopCurrentAudio();
+    });
+
+    return () => {
+      unsubSpeak();
+      unsubStop();
+      stopCurrentAudio();
+    };
+  }, []);
+
+  // Close Advanced Modal on Escape
+  useEffect(() => {
+    if (!advancedOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAdvancedOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [advancedOpen]);
 
   const patchSettings = async (patch: Partial<AppSettings>) => {
     const res = await window.qalamApi.updateSettings(patch);
     if (!res.success) {
       setStatusBanner({ kind: 'err', text: res.error.message });
     }
+  };
+
+  const adjustUiZoom = (delta: number) => {
+    const current = settings.appearance.uiZoom ?? 1.25;
+    const next = Math.round(Math.max(0.9, Math.min(1.6, current + delta)) * 100) / 100;
+    void patchSettings({
+      appearance: {
+        ...settings.appearance,
+        uiZoom: next
+      }
+    });
+  };
+
+  const resetUiZoom = () => {
+    void patchSettings({
+      appearance: {
+        ...settings.appearance,
+        uiZoom: 1.25
+      }
+    });
+  };
+
+  const adjustSubtitleFontSize = (delta: number) => {
+    const next = Math.max(20, Math.min(58, settings.appearance.fontSizePx + delta));
+    void patchSettings({
+      appearance: {
+        ...settings.appearance,
+        fontSizePx: next
+      }
+    });
   };
 
   const handleTranslateNow = async () => {
@@ -161,19 +282,35 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
     if (!res.data) {
       setStatusBanner({
         kind: 'err',
-        text: 'تم التقاط الشاشة (انظر «آخر لقطة» أسفل القائمة)، لكن لم يُكتشف نص حوار واضح فيها — افتح اللعبة واضغط Alt+R لتحديد منطقة الحوار'
+        text: 'لم يظهر نص حوار واضح في المنطقة المحددة — افتح اللعبة واضغط Alt+R لتحديد صندوق الحوار.'
       });
       return;
     }
     setStatusBanner({
       kind: 'ok',
-      text: `تمت الترجمة في ${res.data.latencyMs}ms — «${res.data.arabicRaw.slice(0, 72)}»`
+      text: `تمت الترجمة (${res.data.latencyMs}ms): «${res.data.arabicRaw.slice(0, 80)}»`
     });
   };
 
-  const handleRunSample = async (sample: SampleSceneInput) => {
+  const handleCycleSample = async () => {
     setStatusBanner(null);
-    const res = await window.qalamApi.runSampleScene(sample);
+    const scene = SAMPLE_SCENES[sampleIdx % SAMPLE_SCENES.length];
+    setSampleIdx((prev) => prev + 1);
+    const res = await window.qalamApi.runSampleScene(scene);
+    if (!res.success) {
+      setStatusBanner({ kind: 'err', text: res.error.message });
+    }
+  };
+
+  const handlePreviewOrStopVoice = async () => {
+    if (isSpeaking) {
+      await window.qalamApi.stopVoice();
+      return;
+    }
+    setIsPreviewingVoice(true);
+    const sampleText = overlayState.current?.arabicRaw?.trim();
+    const res = await window.qalamApi.previewVoice(sampleText || undefined);
+    setIsPreviewingVoice(false);
     if (!res.success) {
       setStatusBanner({ kind: 'err', text: res.error.message });
     }
@@ -187,7 +324,7 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
     if (res.success) {
       setStatusBanner({
         kind: 'ok',
-        text: `نجح الاتصال في ${res.data.latencyMs}ms — تجربة: «${res.data.sampleArabic}»`
+        text: `الاتصال ممتاز (${res.data.latencyMs}ms) — «${res.data.sampleArabic}»`
       });
     } else {
       setStatusBanner({ kind: 'err', text: res.error.message });
@@ -214,23 +351,7 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const activeKeyMissing = (() => {
-    const c = settings.credentials;
-    switch (settings.activeProvider) {
-      case 'gemini':
-        return !c.geminiApiKey.trim();
-      case 'groq':
-        return !c.groqApiKey.trim();
-      case 'openrouter':
-        return !c.openrouterApiKey.trim();
-      case 'openai':
-        return !c.openaiApiKey.trim();
-      case 'deepseek':
-        return !c.deepseekApiKey.trim();
-      default:
-        return false;
-    }
-  })();
+  const zoomPercent = Math.round((settings.appearance.uiZoom ?? 1.25) * 100);
 
   return (
     <div
@@ -240,732 +361,1471 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
         height: '100vh',
         display: 'flex',
         flexDirection: 'column',
-        background: 'var(--bg-chassis)',
+        background: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
         overflow: 'hidden'
       }}
     >
-      {/* TOP TACTICAL HARDWARE COMMAND BAR */}
+      {/* CLEAN MINIMAL HEADER BAR */}
       <header
         style={{
-          height: '60px',
-          minHeight: '60px',
-          padding: '0 18px',
+          height: '64px',
+          minHeight: '64px',
+          padding: '0 28px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          background: 'var(--bg-panel)',
-          borderBottom: '1px solid var(--border-hairline)',
-          gap: '12px'
+          borderBottom: '1px solid var(--border-subtle)',
+          background: 'var(--bg-canvas)'
         }}
       >
-        {/* Brand Identity */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        {/* Right: Calm Brand Identity + Live Status */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <div
             style={{
               width: '34px',
               height: '34px',
-              borderRadius: '6px',
-              background: '#FFB020',
-              color: '#0B0C0E',
+              borderRadius: '9px',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border-strong)',
+              color: 'var(--text-primary)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontFamily: 'var(--font-heading)',
-              fontWeight: 800,
-              fontSize: '18px',
-              boxShadow: '0 2px 0 #9E6900'
+              fontWeight: 700,
+              fontSize: '19px'
             }}
           >
             ق
           </div>
-          <div>
-            <div
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <span
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
                 fontFamily: 'var(--font-heading)',
-                fontSize: '16px',
-                fontWeight: 700,
-                lineHeight: 1.1
+                fontSize: '19px',
+                fontWeight: 700
               }}
             >
-              <span>قَلَم</span>
-              <span
-                className="mono-ltr"
-                style={{
-                  fontSize: '11px',
-                  color: 'var(--accent-amber)',
-                  fontWeight: 600
-                }}
-              >
-                // QALAM HUD
-              </span>
-            </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              مترجم حوارات الألعاب الفوري بالذكاء الاصطناعي
-            </div>
+              قَلَم
+            </span>
+
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '4px 11px',
+                borderRadius: '999px',
+                fontSize: '13.5px',
+                fontWeight: 600,
+                background: isAutoWatching
+                  ? 'var(--accent-live-soft)'
+                  : 'rgba(255, 255, 255, 0.05)',
+                color: isAutoWatching ? 'var(--accent-live)' : 'var(--text-secondary)',
+                border: `1px solid ${
+                  isAutoWatching
+                    ? 'rgba(52, 211, 153, 0.32)'
+                    : 'rgba(255, 255, 255, 0.08)'
+                }`
+              }}
+            >
+              {isAutoWatching && (
+                <span
+                  className="live-dot"
+                  style={{ background: 'var(--accent-live)' }}
+                />
+              )}
+              <span>{isAutoWatching ? 'المراقبة التلقائية شغّالة' : 'جاهز للترجمة'}</span>
+            </span>
           </div>
         </div>
 
-        {/* Primary Hardware Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="hw-btn hw-btn-amber"
-            onClick={() => void window.qalamApi.openRegionSelector()}
+        {/* Left: UI Zoom Control + Advanced Settings */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {/* UI Zoom Stepper */}
+          <div
+            title="تكبير أو تصغير واجهة البرنامج"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              borderRadius: 'var(--radius-control)',
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              padding: '2px'
+            }}
           >
-            <Crosshair size={15} />
-            <span>تحديد منطقة الحوار</span>
-            <span className="kbd-badge">{settings.hotkeys.selectRegion}</span>
-          </button>
+            <button
+              type="button"
+              className="ag-btn ag-btn-ghost"
+              style={{ padding: '5px 10px' }}
+              onClick={() => adjustUiZoom(-0.1)}
+              aria-label="تصغير الواجهة"
+            >
+              <Minus size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={resetUiZoom}
+              className="mono-ltr"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-secondary)',
+                fontSize: '13px',
+                fontWeight: 600,
+                padding: '0 8px',
+                cursor: 'pointer'
+              }}
+              title="إعادة التكبير الافتراضي (125%)"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              className="ag-btn ag-btn-ghost"
+              style={{ padding: '5px 10px' }}
+              onClick={() => adjustUiZoom(0.1)}
+              aria-label="تكبير الواجهة"
+            >
+              <Plus size={15} />
+            </button>
+          </div>
 
           <button
             type="button"
-            className="hw-btn hw-btn-signal"
-            onClick={() => void handleTranslateNow()}
+            className="ag-btn"
+            onClick={() => setAdvancedOpen(true)}
           >
-            <Zap size={15} />
-            <span>ترجم الشاشة الآن</span>
-            <span className="kbd-badge">{settings.hotkeys.translateOnce}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`hw-btn ${isAutoWatching ? 'hw-btn-watch-active' : ''}`}
-            onClick={() => void window.qalamApi.toggleAutoWatch()}
-          >
-            {isAutoWatching ? (
-              <span
-                className="live-dot"
-                style={{ background: 'var(--accent-phosphor)' }}
-              />
-            ) : (
-              <Radio size={15} />
-            )}
-            <span>{isAutoWatching ? 'المراقبة التلقائية نشطة' : 'مراقبة تلقائية'}</span>
-            <span className="kbd-badge">{settings.hotkeys.toggleAutoWatch}</span>
-          </button>
-
-          <button
-            type="button"
-            className="hw-btn"
-            title="فتح قفل الشريط لتحريكه بالماوس أو قفله لاختراق ضغطات الماوس نحو اللعبة"
-            onClick={() => void window.qalamApi.toggleOverlayLock()}
-          >
-            {settings.overlayLocked ? <Lock size={14} /> : <Unlock size={14} color="#FFB020" />}
-            <span>{settings.overlayLocked ? 'تحريك الشريط' : 'قفل الشريط'}</span>
-            <span className="kbd-badge">{settings.hotkeys.toggleOverlayLock}</span>
-          </button>
-
-          <button
-            type="button"
-            className="hw-btn"
-            onClick={() => void window.qalamApi.toggleOverlayVisibility()}
-          >
-            {settings.overlayVisible ? <Eye size={14} /> : <EyeOff size={14} />}
-            <span className="kbd-badge">{settings.hotkeys.toggleOverlayVisible}</span>
+            <Settings2 size={17} />
+            <span>الإعدادات المتقدمة</span>
           </button>
         </div>
       </header>
 
-      {/* Zero-Key Helpful Notice Bar if Active Provider Key Not Yet Entered */}
-      {activeKeyMissing && settings.autoFallbackToFree && (
-        <div
-          style={{
-            padding: '7px 18px',
-            background: 'rgba(255, 176, 32, 0.1)',
-            borderBottom: '1px solid rgba(255, 176, 32, 0.25)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '12px',
-            color: '#FDE68A'
-          }}
-        >
-          <span>
-            الأداة جاهزة وتعمل الآن تلقائياً بالوضع السريع المجاني — للحصول على أقوى ترجمة سينمائية بالذكاء الاصطناعي وقراءة الشاشة المباشرة، أضف مفتاح Gemini أو Groq المجاني.
-          </span>
-          <button
-            type="button"
-            onClick={() => setActiveTab('providers')}
-            style={{
-              background: '#FFB020',
-              color: '#0B0C0E',
-              border: 'none',
-              borderRadius: '4px',
-              padding: '3px 10px',
-              fontSize: '11px',
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
-          >
-            إعداد مفتاح AI المجاني
-          </button>
-        </div>
-      )}
-
-      {/* Status Alert Banner */}
+      {/* Subtle Dismissible Status Toast */}
       {statusBanner && (
         <div
           style={{
-            padding: '8px 18px',
+            padding: '10px 28px',
             background:
               statusBanner.kind === 'ok'
-                ? 'rgba(52, 211, 153, 0.13)'
-                : 'rgba(248, 113, 113, 0.15)',
+                ? 'rgba(52, 211, 153, 0.11)'
+                : 'rgba(248, 113, 113, 0.13)',
             borderBottom: `1px solid ${
               statusBanner.kind === 'ok'
-                ? 'rgba(52, 211, 153, 0.4)'
-                : 'rgba(248, 113, 113, 0.45)'
+                ? 'rgba(52, 211, 153, 0.3)'
+                : 'rgba(248, 113, 113, 0.35)'
             }`,
             color: statusBanner.kind === 'ok' ? '#6EE7B7' : '#FCA5A5',
-            fontSize: '12.5px',
+            fontSize: '14.5px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center'
           }}
         >
-          <bdi dir="rtl">{statusBanner.text}</bdi>
+          <bdi dir="auto">{statusBanner.text}</bdi>
           <button
             type="button"
             onClick={() => setStatusBanner(null)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: 'inherit',
-              cursor: 'pointer',
-              fontWeight: 700
-            }}
+            className="ag-btn ag-btn-ghost"
+            style={{ padding: '2px 8px', color: 'inherit' }}
           >
-            ✕
+            <X size={16} />
           </button>
         </div>
       )}
 
-      {/* MAIN WORKBENCH BODY: SIDEBAR NAVIGATION + CONTENT */}
-      <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        {/* Right Vertical Navigation Rail (RTL Start) */}
-        <aside
+      {/* CENTERED CALM SINGLE-PAGE WORKSPACE */}
+      <main
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '26px 28px 36px'
+        }}
+      >
+        <div
           style={{
-            width: '210px',
-            minWidth: '210px',
-            background: 'var(--bg-panel)',
-            borderLeft: '1px solid var(--border-hairline)',
-            padding: '14px 10px',
+            maxWidth: '860px',
+            margin: '0 auto',
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'space-between'
+            gap: '18px'
           }}
         >
-          <nav style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {[
-              { id: 'studio' as const, label: 'المعاينة وتصميم الخط', icon: Sliders },
-              { id: 'providers' as const, label: 'محرّكات الذكاء الاصطناعي', icon: Cpu },
-              { id: 'glossary' as const, label: 'قاموس اللعبة والسياق', icon: BookOpen },
-              { id: 'history' as const, label: 'سجل الحوارات والاختصارات', icon: History }
-            ].map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
+          {/* CARD 1: QUICK START & GAME CONTROLS */}
+          <section className="ag-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}
+            >
+              <div>
+                <h2
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    border: active
-                      ? '1px solid rgba(255, 176, 32, 0.45)'
-                      : '1px solid transparent',
-                    background: active ? 'var(--accent-amber-dim)' : 'transparent',
-                    color: active ? 'var(--accent-amber)' : 'var(--text-secondary)',
-                    fontFamily: 'var(--font-ui)',
-                    fontSize: '13px',
-                    fontWeight: active ? 700 : 500,
-                    cursor: 'pointer',
-                    textAlign: 'right'
+                    fontFamily: 'var(--font-heading)',
+                    fontSize: '18.5px',
+                    fontWeight: 700,
+                    marginBottom: '2px'
                   }}
                 >
-                  <Icon size={16} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+                  التحكم السريع
+                </h2>
+                <p style={{ fontSize: '14.5px', color: 'var(--text-secondary)' }}>
+                  حدّد مكان حوار اللعبة مرّة واحدة، وستظهر الترجمة وتُقرأ تلقائياً أثناء اللعب.
+                </p>
+              </div>
 
-          {/* Region Telemetry Readout */}
-          <div
-            style={{
-              padding: '10px',
-              borderRadius: '6px',
-              background: 'var(--bg-recessed)',
-              border: '1px solid var(--border-hairline)',
-              fontSize: '11.5px'
-            }}
-          >
-            <div style={{ color: 'var(--text-muted)', marginBottom: '4px' }}>
-              منطقة الالتقاط الحالية:
+              {settings.captureRegion && (
+                <span
+                  className="mono-ltr"
+                  style={{
+                    fontSize: '12.5px',
+                    padding: '4px 10px',
+                    borderRadius: '8px',
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  {settings.captureRegion.width} × {settings.captureRegion.height} px
+                </span>
+              )}
             </div>
-            {settings.captureRegion ? (
-              <div className="mono-ltr" style={{ color: 'var(--accent-phosphor)', fontSize: '11px' }}>
-                {settings.captureRegion.width}×{settings.captureRegion.height} @ (
-                {settings.captureRegion.x}, {settings.captureRegion.y})
-              </div>
-            ) : (
-              <div style={{ color: 'var(--text-secondary)' }}>
-                تلقائي (أسفل الشاشة 32%)
-              </div>
-            )}
 
-            {lastCaptureDataUrl && (
-              <div style={{ marginTop: '8px' }}>
-                <img
-                  src={lastCaptureDataUrl}
-                  alt="آخر لقطة"
-                  style={{
-                    width: '100%',
-                    maxHeight: '58px',
-                    objectFit: 'contain',
-                    borderRadius: '4px',
-                    border: '1px solid var(--border-hairline)',
-                    background: '#000'
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {/* Active Tab Workspace */}
-        <main
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '20px 24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '20px'
-          }}
-        >
-          {/* TAB 1: STUDIO & LIVE TYPOGRAPHY */}
-          {activeTab === 'studio' && (
-            <>
-              {/* Live Simulated Game Viewport Preview */}
-              <section
-                style={{
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-hairline)',
-                  background:
-                    'radial-gradient(circle at 50% 25%, #232936 0%, #101319 65%, #090b0e 100%)',
-                  padding: '18px 22px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '14px'
-                }}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="ag-btn ag-btn-primary"
+                onClick={() => void window.qalamApi.openRegionSelector()}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: '12px',
-                    color: 'var(--text-muted)'
-                  }}
+                <Crosshair size={18} />
+                <span>حدّد مكان الحوار في اللعبة</span>
+                <span className="kbd-badge">{settings.hotkeys.selectRegion}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ag-btn"
+                onClick={() => void handleTranslateNow()}
+              >
+                <Zap size={17} />
+                <span>ترجم الآن</span>
+                <span className="kbd-badge">{settings.hotkeys.translateOnce}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`ag-btn ${isAutoWatching ? 'ag-btn-live' : ''}`}
+                onClick={() => void window.qalamApi.toggleAutoWatch()}
+              >
+                <Radio size={17} />
+                <span>{isAutoWatching ? 'إيقاف المراقبة' : 'مراقبة تلقائية'}</span>
+                <span className="kbd-badge">{settings.hotkeys.toggleAutoWatch}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ag-btn"
+                onClick={() => void window.qalamApi.toggleOverlayLock()}
+                title="فتح قفل الشريط لتحريكه بالماوس فوق اللعبة"
+              >
+                {settings.overlayLocked ? <Lock size={16} /> : <Unlock size={16} color="#E5B567" />}
+                <span>{settings.overlayLocked ? 'تحريك الشريط' : 'تثبيت الشريط'}</span>
+                <span className="kbd-badge">{settings.hotkeys.toggleOverlayLock}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ag-btn"
+                onClick={() => void window.qalamApi.toggleOverlayVisibility()}
+                title="إظهار أو إخفاء شريط الترجمة"
+              >
+                {settings.overlayVisible ? <Eye size={16} /> : <EyeOff size={16} />}
+                <span className="kbd-badge">{settings.hotkeys.toggleOverlayVisible}</span>
+              </button>
+            </div>
+          </section>
+
+          {/* CARD 2: FEMININE ARABIC VOICE (TTS) */}
+          <section className="ag-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '12px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.voice.enabled}
+                  className={`ag-switch ${settings.voice.enabled ? 'checked' : ''}`}
+                  onClick={() =>
+                    void patchSettings({
+                      voice: {
+                        ...settings.voice,
+                        enabled: !settings.voice.enabled
+                      }
+                    })
+                  }
                 >
+                  <span className="ag-switch-thumb" />
+                </button>
+
+                <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Sparkles size={14} color="#FFB020" />
-                    <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
-                      معاينة حية لشكل الترجمة فوق اللعبة
-                    </span>
+                    <h2
+                      style={{
+                        fontFamily: 'var(--font-heading)',
+                        fontSize: '18px',
+                        fontWeight: 700
+                      }}
+                    >
+                      القراءة الصوتية بالعربية
+                    </h2>
+                    <span className="kbd-badge">{settings.hotkeys.toggleVoice}</span>
                   </div>
-
-                  {overlayState.current && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span className="kbd-badge">
-                        {overlayState.current.providerUsed}
-                      </span>
-                      <span className="kbd-badge">
-                        {overlayState.current.latencyMs} ms
-                      </span>
-                    </div>
-                  )}
+                  <p style={{ fontSize: '14px', color: 'var(--text-secondary)' }}>
+                    قراءة الترجمة تلقائياً بصوت نسائي عربي طبيعي وواضح.
+                  </p>
                 </div>
+              </div>
 
-                <div
-                  style={{
-                    minHeight: '132px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '8px 12px'
-                  }}
-                >
-                  <SubtitleRendererCard
-                    appearance={settings.appearance}
-                    overlayState={overlayState}
-                    isPreviewStage={true}
-                  />
-                </div>
-
-                {/* Built-in Interactive Sample Scenes */}
-                <div
-                  style={{
-                    borderTop: '1px solid rgba(255,255,255,0.08)',
-                    paddingTop: '12px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '8px'
-                  }}
-                >
-                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                    جرّب جودة الترجمة والخط فوراً بمشهد لعبة تجريبي:
-                  </span>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    {SAMPLE_SCENES.map((scene) => (
-                      <button
-                        key={scene.id}
-                        type="button"
-                        className="hw-btn"
-                        style={{ padding: '5px 10px', fontSize: '12px' }}
-                        onClick={() => void handleRunSample(scene)}
-                      >
-                        <Play size={12} color="#FFB020" />
-                        <span>{scene.title}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </section>
-
-              {/* Two-Column Controls: Translation Style + Typography Appearance */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-                  gap: '16px'
-                }}
+              <button
+                type="button"
+                className={`ag-btn ${isSpeaking ? 'ag-btn-live' : ''}`}
+                disabled={isPreviewingVoice}
+                onClick={() => void handlePreviewOrStopVoice()}
               >
-                {/* Style & Genre Card */}
-                <section
+                {isSpeaking ? (
+                  <>
+                    <Square size={15} />
+                    <span>إيقاف الصوت</span>
+                  </>
+                ) : settings.voice.enabled ? (
+                  <>
+                    <Volume2 size={17} />
+                    <span>{isPreviewingVoice ? 'جارٍ التحضير...' : 'سمّعني الصوت'}</span>
+                  </>
+                ) : (
+                  <>
+                    <VolumeX size={17} />
+                    <span>تجربة الصوت</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1.35fr 1fr',
+                gap: '18px',
+                alignItems: 'end'
+              }}
+            >
+              <div>
+                <label
                   style={{
-                    background: 'var(--bg-panel)',
-                    border: '1px solid var(--border-hairline)',
-                    borderRadius: '8px',
-                    padding: '16px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '14px'
+                    display: 'block',
+                    fontSize: '14px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '7px'
                   }}
                 >
-                  <h3
-                    style={{
-                      fontFamily: 'var(--font-heading)',
-                      fontSize: '15px',
-                      color: 'var(--accent-amber)'
-                    }}
-                  >
-                    أسلوب التعريب ونوع اللعبة
-                  </h3>
-
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '12px',
-                        color: 'var(--text-secondary)',
-                        marginBottom: '6px'
-                      }}
-                    >
-                      أسلوب الصياغة العربية:
-                    </label>
-                    <select
-                      className="hw-select"
-                      value={settings.arabicStyle}
-                      onChange={(e) =>
-                        void patchSettings({
-                          arabicStyle: e.target.value as ArabicStyleMode
-                        })
+                  الصوت النسائي:
+                </label>
+                <select
+                  className="ag-select"
+                  value={settings.voice.voiceId}
+                  onChange={(e) =>
+                    void patchSettings({
+                      voice: {
+                        ...settings.voice,
+                        voiceId: e.target.value as ArabicVoiceId
                       }
-                    >
-                      <option value="cinematic_fusha">
-                        الفصحى السينمائية الاحترافية (مثل تعريب الألعاب الرسمية AAA)
-                      </option>
-                      <option value="clear_fusha">
-                        الفصحى المبسّطة السريعة (ممتازة للقوائم والمهام السريعة)
-                      </option>
-                      <option value="moroccan_darija">
-                        الدارجة المغربية الواضحة (مكتوبة بحروف عربية مقروءة)
-                      </option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '12px',
-                        color: 'var(--text-secondary)',
-                        marginBottom: '6px'
-                      }}
-                    >
-                      عالم ونوع اللعبة (لضبط المصطلحات والنبرة):
-                    </label>
-                    <select
-                      className="hw-select"
-                      value={settings.gameGenre}
-                      onChange={(e) =>
-                        void patchSettings({
-                          gameGenre: e.target.value as GameGenrePreset
-                        })
-                      }
-                    >
-                      <option value="rpg_fantasy">
-                        تقمّص أدوار وفانتازيا (RPG / Souls / Witcher)
-                      </option>
-                      <option value="visual_novel">
-                        رواية مرئية / أنمي / حوارات درامية (JRPG / Visual Novel)
-                      </option>
-                      <option value="action_scifi">
-                        أكشن وخيال علمي وتكتيك (Sci-Fi / Cyberpunk / Shooter)
-                      </option>
-                      <option value="horror_mystery">
-                        رعب وغموض وتحقيق (Survival Horror / Mystery)
-                      </option>
-                      <option value="general">عام (تلقائي لأي لعبة)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '12px',
-                        color: 'var(--text-secondary)',
-                        marginBottom: '6px'
-                      }}
-                    >
-                      الخط العربي للترجمة:
-                    </label>
-                    <select
-                      className="hw-select"
-                      value={settings.appearance.fontFamily}
-                      onChange={(e) =>
-                        void patchSettings({
-                          appearance: {
-                            ...settings.appearance,
-                            fontFamily: e.target.value as ArabicFontFamily
-                          }
-                        })
-                      }
-                    >
-                      <option value="ibm_plex">
-                        IBM Plex Sans Arabic — عصري فائق الوضوح (مُوصى به)
-                      </option>
-                      <option value="changa">
-                        Changa — خط ألعاب جريء وبارز
-                      </option>
-                      <option value="readex">
-                        Readex Pro — حروف واسعة مريحة جداً للقراءة السريعة
-                      </option>
-                      <option value="amiri">
-                        Amiri — خط روائي كلاسيكي للألعاب التاريخية والفانتازيا
-                      </option>
-                    </select>
-                  </div>
-                </section>
-
-                {/* HUD Visual Styler Card */}
-                <section
-                  style={{
-                    background: 'var(--bg-panel)',
-                    border: '1px solid var(--border-hairline)',
-                    borderRadius: '8px',
-                    padding: '16px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px'
-                  }}
+                    })
+                  }
                 >
-                  <h3
-                    style={{
-                      fontFamily: 'var(--font-heading)',
-                      fontSize: '15px',
-                      color: 'var(--accent-amber)'
-                    }}
-                  >
-                    وضوح الكتابة وتصميم شريط اللعبة
-                  </h3>
+                  {ARABIC_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <div>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: '12px',
-                          color: 'var(--text-secondary)',
-                          marginBottom: '5px'
-                        }}
-                      >
-                        تصميم الشريط:
-                      </label>
-                      <select
-                        className="hw-select"
-                        value={settings.appearance.theme}
-                        onChange={(e) =>
-                          void patchSettings({
-                            appearance: {
-                              ...settings.appearance,
-                              theme: e.target.value as OverlayTheme
-                            }
-                          })
-                        }
-                      >
-                        <option value="cinema_box">صندوق سينمائي داكن</option>
-                        <option value="pure_outline">نص عائم محدد (بدون خلفية)</option>
-                        <option value="rpg_frame">إطار حوار RPG كلاسيكي</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: '12px',
-                          color: 'var(--text-secondary)',
-                          marginBottom: '5px'
-                        }}
-                      >
-                        لون الخط:
-                      </label>
-                      <select
-                        className="hw-select"
-                        value={settings.appearance.textColor}
-                        onChange={(e) =>
-                          void patchSettings({
-                            appearance: {
-                              ...settings.appearance,
-                              textColor: e.target.value as SubtitleTextColor
-                            }
-                          })
-                        }
-                      >
-                        <option value="pure_white">أبيض ناصع</option>
-                        <option value="cinema_gold">ذهبي سينمائي</option>
-                        <option value="warm_cream">كريمي دافئ مريح للعين</option>
-                        <option value="ice_cyan">سماوي جليدي</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Sliders */}
-                  <div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: '12px',
-                        marginBottom: '4px'
-                      }}
-                    >
-                      <span style={{ color: 'var(--text-secondary)' }}>حجم الخط العربي:</span>
-                      <span className="mono-ltr">{settings.appearance.fontSizePx}px</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={18}
-                      max={48}
-                      value={settings.appearance.fontSizePx}
-                      onChange={(e) =>
-                        void patchSettings({
-                          appearance: {
-                            ...settings.appearance,
-                            fontSizePx: Number(e.target.value)
-                          }
-                        })
-                      }
-                      style={{ width: '100%', accentColor: '#FFB020' }}
-                    />
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          fontSize: '12px',
-                          marginBottom: '4px'
-                        }}
-                      >
-                        <span style={{ color: 'var(--text-secondary)' }}>سُمك التحديد الأسود:</span>
-                        <span className="mono-ltr">{settings.appearance.strokeWidthPx}px</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={9}
-                        value={settings.appearance.strokeWidthPx}
-                        onChange={(e) =>
-                          void patchSettings({
-                            appearance: {
-                              ...settings.appearance,
-                              strokeWidthPx: Number(e.target.value)
-                            }
-                          })
-                        }
-                        style={{ width: '100%', accentColor: '#FFB020' }}
-                      />
-                    </div>
-
-                    <div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          fontSize: '12px',
-                          marginBottom: '4px'
-                        }}
-                      >
-                        <span style={{ color: 'var(--text-secondary)' }}>عتامة الخلفية:</span>
-                        <span className="mono-ltr">
-                          {Math.round(settings.appearance.bgOpacity * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={Math.round(settings.appearance.bgOpacity * 100)}
-                        onChange={(e) =>
-                          void patchSettings({
-                            appearance: {
-                              ...settings.appearance,
-                              bgOpacity: Number(e.target.value) / 100
-                            }
-                          })
-                        }
-                        style={{ width: '100%', accentColor: '#FFB020' }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Checkboxes */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                <div>
                   <div
                     style={{
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: '7px',
-                      marginTop: '4px',
-                      fontSize: '12.5px'
+                      justifyContent: 'space-between',
+                      fontSize: '13.5px',
+                      marginBottom: '8px'
                     }}
                   >
+                    <span style={{ color: 'var(--text-secondary)' }}>مستوى الصوت</span>
+                    <span className="mono-ltr">{Math.round(settings.voice.volume * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="ag-range"
+                    min={10}
+                    max={100}
+                    value={Math.round(settings.voice.volume * 100)}
+                    onChange={(e) =>
+                      void patchSettings({
+                        voice: {
+                          ...settings.voice,
+                          volume: Number(e.target.value) / 100
+                        }
+                      })
+                    }
+                  />
+                </div>
+
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '13.5px',
+                      marginBottom: '8px'
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-secondary)' }}>سرعة القراءة</span>
+                    <span className="mono-ltr">{settings.voice.rate.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="ag-range"
+                    min={80}
+                    max={135}
+                    value={Math.round(settings.voice.rate * 100)}
+                    onChange={(e) =>
+                      void patchSettings({
+                        voice: {
+                          ...settings.voice,
+                          rate: Number(e.target.value) / 100
+                        }
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* CARD 3: SUBTITLE PREVIEW, FONT SIZE & STYLE */}
+          <section className="ag-card" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}
+            >
+              <h2
+                style={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '18px',
+                  fontWeight: 700
+                }}
+              >
+                معاينة الترجمة وحجم الخط
+              </h2>
+
+              <button
+                type="button"
+                className="ag-btn"
+                style={{ padding: '8px 14px', fontSize: '14px' }}
+                onClick={() => void handleCycleSample()}
+              >
+                <Play size={15} />
+                <span>جرّب جملة تجريبية</span>
+              </button>
+            </div>
+
+            {/* Clean Dark Subtitle Preview Stage */}
+            <div
+              style={{
+                borderRadius: '12px',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-input)',
+                minHeight: '148px',
+                padding: '18px 20px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <SubtitleRendererCard
+                appearance={settings.appearance}
+                overlayState={overlayState}
+                isPreviewStage={true}
+              />
+            </div>
+
+            {/* Big Easy Font Size Control */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '16px',
+                padding: '12px 16px',
+                borderRadius: 'var(--radius-control)',
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)'
+              }}
+            >
+              <span style={{ fontSize: '15px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                حجم خط الترجمة:
+              </span>
+
+              <button
+                type="button"
+                className="ag-btn"
+                style={{ padding: '6px 12px' }}
+                onClick={() => adjustSubtitleFontSize(-2)}
+                aria-label="تصغير خط الترجمة"
+              >
+                <Minus size={16} />
+              </button>
+
+              <input
+                type="range"
+                className="ag-range"
+                min={20}
+                max={58}
+                value={settings.appearance.fontSizePx}
+                onChange={(e) =>
+                  void patchSettings({
+                    appearance: {
+                      ...settings.appearance,
+                      fontSizePx: Number(e.target.value)
+                    }
+                  })
+                }
+              />
+
+              <button
+                type="button"
+                className="ag-btn"
+                style={{ padding: '6px 12px' }}
+                onClick={() => adjustSubtitleFontSize(2)}
+                aria-label="تكبير خط الترجمة"
+              >
+                <Plus size={16} />
+              </button>
+
+              <span
+                className="mono-ltr"
+                style={{
+                  minWidth: '54px',
+                  textAlign: 'center',
+                  fontSize: '15px',
+                  fontWeight: 700
+                }}
+              >
+                {settings.appearance.fontSizePx}px
+              </span>
+            </div>
+
+            {/* Clean Arabic Style Segmented Switcher */}
+            <div>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '14px',
+                  color: 'var(--text-secondary)',
+                  marginBottom: '8px'
+                }}
+              >
+                أسلوب الصياغة العربية:
+              </label>
+              <div className="ag-segmented">
+                {(
+                  [
+                    { id: 'cinematic_fusha', label: 'فصحى سينمائية' },
+                    { id: 'moroccan_darija', label: 'دارجة مغربية' },
+                    { id: 'clear_fusha', label: 'فصحى مبسّطة' }
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    className={`ag-segment-btn ${
+                      settings.arabicStyle === mode.id ? 'active' : ''
+                    }`}
+                    onClick={() =>
+                      void patchSettings({ arabicStyle: mode.id as ArabicStyleMode })
+                    }
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Clean 3-Column Row: Font, Text Color, Box Style */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                gap: '14px'
+              }}
+            >
+              <div>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '13.5px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '6px'
+                  }}
+                >
+                  نوع الخط:
+                </label>
+                <select
+                  className="ag-select"
+                  value={settings.appearance.fontFamily}
+                  onChange={(e) =>
+                    void patchSettings({
+                      appearance: {
+                        ...settings.appearance,
+                        fontFamily: e.target.value as ArabicFontFamily
+                      }
+                    })
+                  }
+                >
+                  <option value="ibm_plex">IBM Plex Sans — واضح وعصري</option>
+                  <option value="readex">Readex Pro — مريح وكبير</option>
+                  <option value="changa">Changa — خط ألعاب بارز</option>
+                  <option value="amiri">Amiri — روائي كلاسيكي</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '13.5px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '6px'
+                  }}
+                >
+                  لون النص:
+                </label>
+                <select
+                  className="ag-select"
+                  value={settings.appearance.textColor}
+                  onChange={(e) =>
+                    void patchSettings({
+                      appearance: {
+                        ...settings.appearance,
+                        textColor: e.target.value as SubtitleTextColor
+                      }
+                    })
+                  }
+                >
+                  <option value="pure_white">أبيض ناصع</option>
+                  <option value="cinema_gold">ذهبي سينمائي</option>
+                  <option value="warm_cream">كريمي مريح للعين</option>
+                  <option value="ice_cyan">سماوي هادئ</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '13.5px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '6px'
+                  }}
+                >
+                  خلفية الشريط:
+                </label>
+                <select
+                  className="ag-select"
+                  value={settings.appearance.theme}
+                  onChange={(e) =>
+                    void patchSettings({
+                      appearance: {
+                        ...settings.appearance,
+                        theme: e.target.value as OverlayTheme
+                      }
+                    })
+                  }
+                >
+                  <option value="cinema_box">صندوق سينمائي داكن</option>
+                  <option value="pure_outline">نص شفاف محدد (بدون خلفية)</option>
+                  <option value="rpg_frame">إطار RPG كلاسيكي</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          {/* Subtle Footer Status Line */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '2px 6px',
+              fontSize: '13.5px',
+              color: 'var(--text-muted)'
+            }}
+          >
+            <span>
+              المحرّك النشط:{' '}
+              <bdi dir="auto" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                {settings.activeProvider === 'gemini' && !settings.credentials.geminiApiKey.trim()
+                  ? 'تلقائي مجاني (مُفعّل)'
+                  : settings.activeProvider}
+              </bdi>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAdvancedTab('providers');
+                setAdvancedOpen(true);
+              }}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-secondary)',
+                fontSize: '13.5px',
+                cursor: 'pointer',
+                textDecoration: 'underline'
+              }}
+            >
+              إعداد مفتاح ذكاء اصطناعي أو قاموس الأسماء
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {/* CLEAN ADVANCED SETTINGS MODAL */}
+      {advancedOpen && (
+        <div
+          onClick={() => setAdvancedOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            background: 'rgba(0, 0, 0, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '780px',
+              maxHeight: '86vh',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.65)'
+            }}
+          >
+            {/* Modal Header */}
+            <div
+              style={{
+                padding: '18px 24px',
+                borderBottom: '1px solid var(--border-subtle)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between'
+              }}
+            >
+              <h3
+                style={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '18px',
+                  fontWeight: 700
+                }}
+              >
+                الإعدادات المتقدمة
+              </h3>
+              <button
+                type="button"
+                className="ag-btn ag-btn-ghost"
+                onClick={() => setAdvancedOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Segmented Tabs */}
+            <div style={{ padding: '14px 24px 0' }}>
+              <div className="ag-segmented">
+                <button
+                  type="button"
+                  className={`ag-segment-btn ${advancedTab === 'providers' ? 'active' : ''}`}
+                  onClick={() => setAdvancedTab('providers')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <Cpu size={15} />
+                    <span>محرّك الذكاء الاصطناعي</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`ag-segment-btn ${advancedTab === 'glossary' ? 'active' : ''}`}
+                  onClick={() => setAdvancedTab('glossary')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <BookOpen size={15} />
+                    <span>قاموس الأسماء</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`ag-segment-btn ${advancedTab === 'history' ? 'active' : ''}`}
+                  onClick={() => setAdvancedTab('history')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <History size={15} />
+                    <span>السجل والاختصارات</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body */}
+            <div
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                padding: '20px 24px 24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '18px'
+              }}
+            >
+              {/* TAB 1: AI PROVIDERS & LANGUAGE */}
+              {advancedTab === 'providers' && (
+                <>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: '12px'
+                    }}
+                  >
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '13.5px',
+                          color: 'var(--text-secondary)',
+                          marginBottom: '6px'
+                        }}
+                      >
+                        لغة نص اللعبة الأصلي:
+                      </label>
+                      <select
+                        className="ag-select"
+                        value={settings.sourceLanguage}
+                        onChange={(e) =>
+                          void patchSettings({
+                            sourceLanguage: e.target.value as SourceOcrLanguage
+                          })
+                        }
+                      >
+                        <option value="auto">تلقائي (English / Français)</option>
+                        <option value="en-US">الإنجليزية (English)</option>
+                        <option value="fr-FR">الفرنسية (Français)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '13.5px',
+                          color: 'var(--text-secondary)',
+                          marginBottom: '6px'
+                        }}
+                      >
+                        نوع وعالم اللعبة:
+                      </label>
+                      <select
+                        className="ag-select"
+                        value={settings.gameGenre}
+                        onChange={(e) =>
+                          void patchSettings({
+                            gameGenre: e.target.value as GameGenrePreset
+                          })
+                        }
+                      >
+                        <option value="rpg_fantasy">فانتازيا وتقمّص أدوار (RPG)</option>
+                        <option value="visual_novel">رواية مرئية / أنمي / دراما</option>
+                        <option value="action_scifi">أكشن وخيال علمي</option>
+                        <option value="horror_mystery">رعب وغموض</option>
+                        <option value="general">عام (لأي لعبة)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gap: '10px'
+                    }}
+                  >
+                    {PROVIDER_CARDS.map((card) => {
+                      const selected = settings.activeProvider === card.id;
+                      return (
+                        <div
+                          key={card.id}
+                          onClick={() => void patchSettings({ activeProvider: card.id })}
+                          style={{
+                            padding: '13px 14px',
+                            borderRadius: '10px',
+                            border: selected
+                              ? '1.5px solid var(--text-primary)'
+                              : '1px solid var(--border-subtle)',
+                            background: selected ? 'var(--bg-elevated)' : 'var(--bg-input)',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '5px'
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '6px'
+                            }}
+                          >
+                            <bdi
+                              dir="auto"
+                              style={{ fontWeight: 700, fontSize: '14px' }}
+                            >
+                              {card.title}
+                            </bdi>
+                            <span
+                              style={{
+                                fontSize: '11.5px',
+                                padding: '2px 7px',
+                                borderRadius: '6px',
+                                background: 'rgba(255,255,255,0.07)',
+                                color: 'var(--text-secondary)'
+                              }}
+                            >
+                              {card.badge}
+                            </span>
+                          </div>
+                          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                            {card.desc}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {settings.activeProvider !== 'quick_free' && (
+                    <div
+                      style={{
+                        padding: '16px',
+                        borderRadius: '12px',
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '12px'
+                      }}
+                    >
+                      {settings.activeProvider === 'gemini' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              مفتاح Gemini API:
+                            </label>
+                            <input
+                              type="password"
+                              className="ag-input mono-ltr"
+                              placeholder="AIzaSy..."
+                              value={settings.credentials.geminiApiKey}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    geminiApiKey: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.geminiModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    geminiModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.activeProvider === 'groq' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              مفتاح Groq API:
+                            </label>
+                            <input
+                              type="password"
+                              className="ag-input mono-ltr"
+                              placeholder="gsk_..."
+                              value={settings.credentials.groqApiKey}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    groqApiKey: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.groqModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    groqModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.activeProvider === 'openrouter' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              مفتاح OpenRouter API:
+                            </label>
+                            <input
+                              type="password"
+                              className="ag-input mono-ltr"
+                              placeholder="sk-or-v1-..."
+                              value={settings.credentials.openrouterApiKey}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    openrouterApiKey: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.openrouterModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    openrouterModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.activeProvider === 'openai' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              مفتاح OpenAI API:
+                            </label>
+                            <input
+                              type="password"
+                              className="ag-input mono-ltr"
+                              placeholder="sk-..."
+                              value={settings.credentials.openaiApiKey}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    openaiApiKey: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.openaiModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    openaiModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.activeProvider === 'deepseek' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              مفتاح DeepSeek API:
+                            </label>
+                            <input
+                              type="password"
+                              className="ag-input mono-ltr"
+                              placeholder="sk-..."
+                              value={settings.credentials.deepseekApiKey}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    deepseekApiKey: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.deepseekModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    deepseekModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.activeProvider === 'ollama' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              عنوان خادم Ollama:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.ollamaBaseUrl}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    ollamaBaseUrl: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '13.5px', marginBottom: '5px' }}>
+                              الموديل المحلي:
+                            </label>
+                            <input
+                              type="text"
+                              className="ag-input mono-ltr"
+                              value={settings.credentials.ollamaModel}
+                              onChange={(e) =>
+                                void patchSettings({
+                                  credentials: {
+                                    ...settings.credentials,
+                                    ollamaModel: e.target.value
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={settings.autoFallbackToFree}
+                            onChange={(e) =>
+                              void patchSettings({ autoFallbackToFree: e.target.checked })
+                            }
+                          />
+                          <span>التحويل التلقائي للوضع المجاني إذا كان المفتاح فارغاً</span>
+                        </label>
+
+                        <button
+                          type="button"
+                          className="ag-btn"
+                          disabled={isTestingConn}
+                          onClick={() => void handleTestConnection()}
+                        >
+                          <Zap size={15} />
+                          <span>{isTestingConn ? 'جارٍ الاختبار...' : 'اختبار المفتاح'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* TAB 2: GLOSSARY */}
+              {advancedTab === 'glossary' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <p style={{ fontSize: '14px', color: 'var(--text-secondary)' }}>
+                    الأسماء التي تبدأ بحرف كبير تُنقحر تلقائياً إلى العربية؛ ويمكنك إضافة أسماء خاصة هنا لتثبيت كتابتها أو جنس الشخصية.
+                  </p>
+
+                  <form
+                    onSubmit={(e) => void handleAddGlossary(e)}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr 140px auto',
+                      gap: '10px'
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="ag-input mono-ltr"
+                      placeholder="الاسم الأصلي (مثال: Tarnished)"
+                      value={newSourceTerm}
+                      onChange={(e) => setNewSourceTerm(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      className="ag-input"
+                      placeholder="التعريب (مثال: المشوَّه)"
+                      value={newTargetTerm}
+                      onChange={(e) => setNewTargetTerm(e.target.value)}
+                    />
+                    <select
+                      className="ag-select"
+                      value={newGenderHint}
+                      onChange={(e) =>
+                        setNewGenderHint(e.target.value as 'male' | 'female' | 'neutral')
+                      }
+                    >
+                      <option value="neutral">محايد</option>
+                      <option value="male">مذكر</option>
+                      <option value="female">مؤنث</option>
+                    </select>
+                    <button type="submit" className="ag-btn ag-btn-primary" style={{ padding: '10px 18px' }}>
+                      <span>إضافة</span>
+                    </button>
+                  </form>
+
+                  {settings.glossary.length === 0 ? (
+                    <div
+                      style={{
+                        padding: '24px',
+                        textAlign: 'center',
+                        color: 'var(--text-muted)',
+                        borderRadius: '10px',
+                        border: '1px dashed var(--border-subtle)'
+                      }}
+                    >
+                      لا توجد مصطلحات مخصّصة حالياً.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {settings.glossary.map((item) => (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '10px 14px',
+                            borderRadius: '10px',
+                            background: 'var(--bg-input)',
+                            border: '1px solid var(--border-subtle)'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <span className="mono-ltr" style={{ fontWeight: 700 }}>
+                              {item.source}
+                            </span>
+                            <span style={{ color: 'var(--text-muted)' }}>←</span>
+                            <span style={{ fontWeight: 600 }}>{item.target}</span>
+                            {item.genderHint && item.genderHint !== 'neutral' && (
+                              <span className="kbd-badge">
+                                {item.genderHint === 'male' ? 'مذكر' : 'مؤنث'}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="ag-btn ag-btn-ghost"
+                            onClick={() =>
+                              void patchSettings({
+                                glossary: settings.glossary.filter((g) => g.id !== item.id)
+                              })
+                            }
+                          >
+                            <Trash2 size={15} color="var(--accent-danger)" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: HOTKEYS, CAPTURE PREVIEW & HISTORY */}
+              {advancedTab === 'history' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                      gap: '10px'
+                    }}
+                  >
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                        تحديد منطقة الحوار:
+                      </label>
+                      <input
+                        type="text"
+                        className="ag-input mono-ltr"
+                        value={settings.hotkeys.selectRegion}
+                        onChange={(e) =>
+                          void patchSettings({
+                            hotkeys: { ...settings.hotkeys, selectRegion: e.target.value }
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                        ترجمة فورية:
+                      </label>
+                      <input
+                        type="text"
+                        className="ag-input mono-ltr"
+                        value={settings.hotkeys.translateOnce}
+                        onChange={(e) =>
+                          void patchSettings({
+                            hotkeys: { ...settings.hotkeys, translateOnce: e.target.value }
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                        المراقبة التلقائية:
+                      </label>
+                      <input
+                        type="text"
+                        className="ag-input mono-ltr"
+                        value={settings.hotkeys.toggleAutoWatch}
+                        onChange={(e) =>
+                          void patchSettings({
+                            hotkeys: { ...settings.hotkeys, toggleAutoWatch: e.target.value }
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                        تشغيل/كتم الصوت:
+                      </label>
+                      <input
+                        type="text"
+                        className="ag-input mono-ltr"
+                        value={settings.hotkeys.toggleVoice}
+                        onChange={(e) =>
+                          void patchSettings({
+                            hotkeys: { ...settings.hotkeys, toggleVoice: e.target.value }
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '14px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={settings.voice.readChoices}
+                        onChange={(e) =>
+                          void patchSettings({
+                            voice: { ...settings.voice, readChoices: e.target.checked }
+                          })
+                        }
+                      />
+                      <span>قراءة خيارات اللاعب صوتياً</span>
+                    </label>
+
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
                       <input
                         type="checkbox"
@@ -978,783 +1838,108 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
                             }
                           })
                         }
-                        style={{ accentColor: '#FFB020' }}
                       />
-                      <span>إظهار النص الأصلي بخط صغير أسفل الترجمة العربية</span>
-                    </label>
-
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={settings.appearance.excludeOverlayFromCapture}
-                        onChange={(e) =>
-                          void patchSettings({
-                            appearance: {
-                              ...settings.appearance,
-                              excludeOverlayFromCapture: e.target.checked
-                            }
-                          })
-                        }
-                        style={{ accentColor: '#FFB020' }}
-                      />
-                      <span>
-                        اختراق بصري ذكي (يسمح بوضع شريط الترجمة فوق النص الأصلي للعبة دون أن يلتقط نفسه)
-                      </span>
+                      <span>إظهار النص الأصلي أسفل الترجمة</span>
                     </label>
                   </div>
-                </section>
-              </div>
-            </>
-          )}
 
-          {/* TAB 2: AI PROVIDERS & CREDENTIALS */}
-          {activeTab === 'providers' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(275px, 1fr))',
-                  gap: '10px'
-                }}
-              >
-                {PROVIDER_CARDS.map((card) => {
-                  const selected = settings.activeProvider === card.id;
-                  return (
+                  {lastCaptureDataUrl && (
+                    <div>
+                      <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                        آخر لقطة ملتقطة من اللعبة:
+                      </div>
+                      <img
+                        src={lastCaptureDataUrl}
+                        alt="آخر لقطة"
+                        style={{
+                          width: '100%',
+                          maxHeight: '90px',
+                          objectFit: 'contain',
+                          borderRadius: '8px',
+                          border: '1px solid var(--border-subtle)',
+                          background: '#08090b'
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontWeight: 700, fontSize: '15px' }}>
+                      آخر الجمل المترجمة ({history.length})
+                    </span>
+                    {history.length > 0 && (
+                      <button
+                        type="button"
+                        className="ag-btn ag-btn-ghost"
+                        onClick={() => void window.qalamApi.clearContextMemory()}
+                      >
+                        <Trash2 size={15} />
+                        <span>مسح السجل</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {history.length === 0 ? (
                     <div
-                      key={card.id}
-                      onClick={() => void patchSettings({ activeProvider: card.id })}
                       style={{
-                        padding: '13px 14px',
-                        borderRadius: '8px',
-                        border: selected
-                          ? '1.5px solid #FFB020'
-                          : '1px solid var(--border-hairline)',
-                        background: selected
-                          ? 'rgba(255, 176, 32, 0.09)'
-                          : 'var(--bg-panel)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '6px'
+                        padding: '20px',
+                        textAlign: 'center',
+                        color: 'var(--text-muted)',
+                        borderRadius: '10px',
+                        border: '1px dashed var(--border-subtle)'
                       }}
                     >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '6px'
-                        }}
-                      >
-                        <span
-                          className="mono-ltr"
+                      لا توجد ترجمات محفوظة في هذه الجلسة بعد.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {history.map((item) => (
+                        <div
+                          key={item.id}
                           style={{
-                            fontWeight: 700,
-                            fontSize: '13px',
-                            color: selected ? '#FFB020' : 'var(--text-primary)'
+                            padding: '12px 14px',
+                            borderRadius: '10px',
+                            background: 'var(--bg-input)',
+                            border: '1px solid var(--border-subtle)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'flex-start',
+                            gap: '12px'
                           }}
                         >
-                          {card.title}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '10.5px',
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            background: 'rgba(255,255,255,0.07)',
-                            color: 'var(--text-secondary)'
-                          }}
-                        >
-                          {card.badge}
-                        </span>
-                      </div>
-                      <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                        {card.desc}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Active Provider Configuration Box */}
-              <section
-                style={{
-                  background: 'var(--bg-panel)',
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: '8px',
-                  padding: '18px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '14px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <h3 style={{ fontFamily: 'var(--font-heading)', fontSize: '15px', color: '#FFB020' }}>
-                    إعدادات المحرّك المختار ({settings.activeProvider})
-                  </h3>
-
-                  {settings.activeProvider === 'gemini' && (
-                    <a
-                      href="https://aistudio.google.com/apikey"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: '#FFB020', fontSize: '12px', textDecoration: 'underline' }}
-                    >
-                      احصل على مفتاح Gemini مجاني من Google AI Studio ↗
-                    </a>
-                  )}
-                  {settings.activeProvider === 'groq' && (
-                    <a
-                      href="https://console.groq.com/keys"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: '#FFB020', fontSize: '12px', textDecoration: 'underline' }}
-                    >
-                      احصل على مفتاح Groq مجاني فائق السرعة ↗
-                    </a>
-                  )}
-                </div>
-
-                {settings.activeProvider === 'gemini' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        مفتاح Gemini API Key:
-                      </label>
-                      <input
-                        type="password"
-                        className="hw-input mono-ltr"
-                        placeholder="AIzaSy..."
-                        value={settings.credentials.geminiApiKey}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              geminiApiKey: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        الموديل:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.geminiModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              geminiModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {settings.activeProvider === 'groq' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        مفتاح Groq API Key:
-                      </label>
-                      <input
-                        type="password"
-                        className="hw-input mono-ltr"
-                        placeholder="gsk_..."
-                        value={settings.credentials.groqApiKey}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              groqApiKey: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        الموديل (Vision أو Text):
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.groqModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              groqModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {settings.activeProvider === 'openrouter' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        مفتاح OpenRouter API Key:
-                      </label>
-                      <input
-                        type="password"
-                        className="hw-input mono-ltr"
-                        placeholder="sk-or-v1-..."
-                        value={settings.credentials.openrouterApiKey}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              openrouterApiKey: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        الموديل:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.openrouterModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              openrouterModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {settings.activeProvider === 'openai' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        مفتاح OpenAI API Key:
-                      </label>
-                      <input
-                        type="password"
-                        className="hw-input mono-ltr"
-                        placeholder="sk-..."
-                        value={settings.credentials.openaiApiKey}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              openaiApiKey: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        الموديل:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.openaiModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              openaiModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {settings.activeProvider === 'deepseek' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        مفتاح DeepSeek API Key:
-                      </label>
-                      <input
-                        type="password"
-                        className="hw-input mono-ltr"
-                        placeholder="sk-..."
-                        value={settings.credentials.deepseekApiKey}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              deepseekApiKey: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        الموديل:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.deepseekModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              deepseekModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {settings.activeProvider === 'ollama' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        عنوان خادم Ollama المحلي:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.ollamaBaseUrl}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              ollamaBaseUrl: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', marginBottom: '5px' }}>
-                        اسم الموديل المحلي:
-                      </label>
-                      <input
-                        type="text"
-                        className="hw-input mono-ltr"
-                        value={settings.credentials.ollamaModel}
-                        onChange={(e) =>
-                          void patchSettings({
-                            credentials: {
-                              ...settings.credentials,
-                              ollamaModel: e.target.value
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={settings.autoFallbackToFree}
-                      onChange={(e) =>
-                        void patchSettings({ autoFallbackToFree: e.target.checked })
-                      }
-                      style={{ accentColor: '#FFB020' }}
-                    />
-                    <span>التحويل التلقائي للوضع السريع المجاني في حال عدم إدخال مفتاح API</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    className="hw-btn hw-btn-amber"
-                    disabled={isTestingConn}
-                    onClick={() => void handleTestConnection()}
-                  >
-                    <Zap size={14} />
-                    <span>
-                      {isTestingConn ? 'جارٍ اختبار الاتصال...' : 'اختبار الاتصال والسرعة الآن'}
-                    </span>
-                  </button>
-                </div>
-              </section>
-            </div>
-          )}
-
-          {/* TAB 3: GLOSSARY & SCENE MEMORY */}
-          {activeTab === 'glossary' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <section
-                style={{
-                  background: 'var(--bg-panel)',
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: '8px',
-                  padding: '18px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                  <div>
-                    <h3 style={{ fontFamily: 'var(--font-heading)', fontSize: '15px', color: '#FFB020' }}>
-                      قاموس أسماء الشخصيات ومصطلحات اللعبة
-                    </h3>
-                    <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                      أضف أسماء الشخصيات أو مصطلحات عالم اللعبة لضمان توحيد تعريبها وضبط التذكير والتأنيث في كل الحوارات.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="hw-btn"
-                    onClick={() => void window.qalamApi.clearContextMemory()}
-                  >
-                    <Trash2 size={14} />
-                    <span>مسح ذاكرة المشهد الحالي</span>
-                  </button>
-                </div>
-
-                <form
-                  onSubmit={(e) => void handleAddGlossary(e)}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr 150px auto',
-                    gap: '10px',
-                    marginBottom: '16px'
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="hw-input mono-ltr"
-                    placeholder="المصطلح الأصلي (مثال: Tarnished)"
-                    value={newSourceTerm}
-                    onChange={(e) => setNewSourceTerm(e.target.value)}
-                  />
-                  <input
-                    type="text"
-                    className="hw-input"
-                    placeholder="التعريب المعتمد (مثال: المشوَّه)"
-                    value={newTargetTerm}
-                    onChange={(e) => setNewTargetTerm(e.target.value)}
-                  />
-                  <select
-                    className="hw-select"
-                    value={newGenderHint}
-                    onChange={(e) =>
-                      setNewGenderHint(e.target.value as 'male' | 'female' | 'neutral')
-                    }
-                  >
-                    <option value="neutral">عام / محايد</option>
-                    <option value="male">شخصية مذكر</option>
-                    <option value="female">شخصية مؤنث</option>
-                  </select>
-                  <button type="submit" className="hw-btn hw-btn-amber">
-                    <Plus size={15} />
-                    <span>إضافة</span>
-                  </button>
-                </form>
-
-                {settings.glossary.length === 0 ? (
-                  <div
-                    style={{
-                      padding: '20px',
-                      textAlign: 'center',
-                      color: 'var(--text-muted)',
-                      fontSize: '13px',
-                      border: '1px dashed var(--border-hairline)',
-                      borderRadius: '6px'
-                    }}
-                  >
-                    لا توجد مصطلحات مخصّصة بعد — أضف أسماء أبطال لعبتك المفضلة أعلاه.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {settings.glossary.map((item) => (
-                      <div
-                        key={item.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '9px 14px',
-                          borderRadius: '6px',
-                          background: 'var(--bg-recessed)',
-                          border: '1px solid var(--border-hairline)'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                          <span className="mono-ltr" style={{ color: '#FFB020', fontWeight: 600 }}>
-                            {item.source}
-                          </span>
-                          <span style={{ color: 'var(--text-muted)' }}>←</span>
-                          <span style={{ fontWeight: 600 }}>{item.target}</span>
-                          {item.genderHint && item.genderHint !== 'neutral' && (
-                            <span className="kbd-badge">
-                              {item.genderHint === 'male' ? 'مذكر' : 'مؤنث'}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void patchSettings({
-                              glossary: settings.glossary.filter((g) => g.id !== item.id)
-                            })
-                          }
-                          style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: 'var(--accent-danger)',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
-
-          {/* TAB 4: DIALOGUE HISTORY & HOTKEYS */}
-          {activeTab === 'history' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-              {/* Global Hotkeys & Polling Config */}
-              <section
-                style={{
-                  background: 'var(--bg-panel)',
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: '8px',
-                  padding: '16px'
-                }}
-              >
-                <h3
-                  style={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '15px',
-                    color: '#FFB020',
-                    marginBottom: '12px'
-                  }}
-                >
-                  اختصارات لوحة المفاتيح الشاملة وسرعة المراقبة
-                </h3>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-                    gap: '10px'
-                  }}
-                >
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                      ترجمة فورية:
-                    </label>
-                    <input
-                      type="text"
-                      className="hw-input mono-ltr"
-                      value={settings.hotkeys.translateOnce}
-                      onChange={(e) =>
-                        void patchSettings({
-                          hotkeys: { ...settings.hotkeys, translateOnce: e.target.value }
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                      تشغيل/إيقاف المراقبة التلقائية:
-                    </label>
-                    <input
-                      type="text"
-                      className="hw-input mono-ltr"
-                      value={settings.hotkeys.toggleAutoWatch}
-                      onChange={(e) =>
-                        void patchSettings({
-                          hotkeys: { ...settings.hotkeys, toggleAutoWatch: e.target.value }
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                      تحديد منطقة الحوار:
-                    </label>
-                    <input
-                      type="text"
-                      className="hw-input mono-ltr"
-                      value={settings.hotkeys.selectRegion}
-                      onChange={(e) =>
-                        void patchSettings({
-                          hotkeys: { ...settings.hotkeys, selectRegion: e.target.value }
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                      فك/قفل تحريك الشريط:
-                    </label>
-                    <input
-                      type="text"
-                      className="hw-input mono-ltr"
-                      value={settings.hotkeys.toggleOverlayLock}
-                      onChange={(e) =>
-                        void patchSettings({
-                          hotkeys: { ...settings.hotkeys, toggleOverlayLock: e.target.value }
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                      فحص التغيّر التلقائي (ms):
-                    </label>
-                    <input
-                      type="number"
-                      min={250}
-                      max={3000}
-                      step={50}
-                      className="hw-input mono-ltr"
-                      value={settings.watchIntervalMs}
-                      onChange={(e) =>
-                        void patchSettings({
-                          watchIntervalMs: Math.max(250, Number(e.target.value))
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* Dialogue Log */}
-              <section
-                style={{
-                  background: 'var(--bg-panel)',
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: '8px',
-                  padding: '16px'
-                }}
-              >
-                <h3
-                  style={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '15px',
-                    color: '#FFB020',
-                    marginBottom: '12px'
-                  }}
-                >
-                  سجل الحوارات المترجمة ({history.length})
-                </h3>
-
-                {history.length === 0 ? (
-                  <div
-                    style={{
-                      padding: '24px',
-                      textAlign: 'center',
-                      color: 'var(--text-muted)',
-                      fontSize: '13px'
-                    }}
-                  >
-                    لم يتم تسجيل أي حوار بعد — اضغط Alt+Q أثناء اللعب أو شغّل مشهداً تجريبياً من تبويب المعاينة.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {history.map((item) => (
-                      <div
-                        key={item.id}
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: '6px',
-                          background: 'var(--bg-recessed)',
-                          border: '1px solid var(--border-hairline)',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'flex-start',
-                          gap: '12px'
-                        }}
-                      >
-                        <div style={{ flex: 1 }}>
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              marginBottom: '4px'
-                            }}
-                          >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                             {item.speaker && (
-                              <span
-                                style={{
-                                  color: '#FFB020',
-                                  fontWeight: 700,
-                                  fontSize: '13px'
-                                }}
-                              >
-                                <bdi dir="rtl">{item.speaker}</bdi>
-                              </span>
+                              <bdi dir="auto" style={{ fontSize: '13px', color: 'var(--accent-warm)', fontWeight: 700 }}>
+                                {item.speaker}
+                              </bdi>
                             )}
-                            <span className="kbd-badge">{item.providerUsed}</span>
-                            <span className="kbd-badge">{item.latencyMs}ms</span>
+                            <bdi dir="rtl" style={{ fontSize: '15.5px', fontWeight: 600 }}>
+                              {item.arabicRaw}
+                            </bdi>
+                            {item.originalText && (
+                              <bdi dir="ltr" style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                                {item.originalText}
+                              </bdi>
+                            )}
                           </div>
-                          <div
-                            style={{
-                              fontSize: '15.5px',
-                              fontWeight: 600,
-                              lineHeight: 1.65,
-                              color: '#FFFFFF'
-                            }}
-                          >
-                            <bdi dir="rtl">{item.arabicFormatted}</bdi>
-                          </div>
-                          {item.originalText && (
-                            <div
-                              dir="ltr"
-                              style={{
-                                marginTop: '4px',
-                                fontSize: '12px',
-                                color: 'var(--text-muted)'
-                              }}
-                            >
-                              {item.originalText}
-                            </div>
-                          )}
-                        </div>
 
-                        <button
-                          type="button"
-                          className="hw-btn"
-                          style={{ padding: '6px 9px' }}
-                          onClick={() => handleCopy(item.id, item.arabicRaw)}
-                        >
-                          {copiedId === item.id ? (
-                            <Check size={14} color="#34D399" />
-                          ) : (
-                            <Copy size={14} />
-                          )}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+                          <button
+                            type="button"
+                            className="ag-btn ag-btn-ghost"
+                            onClick={() => handleCopy(item.id, item.arabicRaw)}
+                          >
+                            {copiedId === item.id ? <Check size={15} color="#34d399" /> : <Copy size={15} />}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-        </main>
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

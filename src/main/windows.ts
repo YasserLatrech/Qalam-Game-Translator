@@ -20,11 +20,17 @@ function loadRoute(win: BrowserWindow, routeHash: string): void {
   }
 }
 
+function clampZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1.25;
+  return Math.max(0.85, Math.min(1.65, zoom));
+}
+
 export class WindowManager {
   private deckWindow: BrowserWindow | null = null;
   private overlayWindow: BrowserWindow | null = null;
   private selectorWindow: BrowserWindow | null = null;
   private deckHiddenForSelector = false;
+  private currentUiZoom = 1.25;
   private readonly preloadPath: string;
 
   constructor(
@@ -35,30 +41,36 @@ export class WindowManager {
     this.preloadPath = preloadPath;
   }
 
-  public createControlDeckWindow(): BrowserWindow {
+  public createControlDeckWindow(initialZoom?: number): BrowserWindow {
+    if (initialZoom !== undefined) {
+      this.currentUiZoom = clampZoom(initialZoom);
+    }
+
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
       if (this.deckWindow.isMinimized()) {
         this.deckWindow.restore();
       }
       this.deckWindow.setOpacity(1);
+      this.deckWindow.webContents.setZoomFactor(this.currentUiZoom);
       this.deckWindow.show();
       this.deckWindow.focus();
       return this.deckWindow;
     }
 
     const win = new BrowserWindow({
-      width: 1120,
-      height: 750,
-      minWidth: 900,
-      minHeight: 620,
-      backgroundColor: '#0C0D0F',
-      title: 'QALAM // قَلَم — مترجم حوارات الألعاب بالذكاء الاصطناعي',
+      width: 1260,
+      height: 840,
+      minWidth: 940,
+      minHeight: 660,
+      backgroundColor: '#101114',
+      title: 'قَلَم — مترجم حوارات الألعاب',
       autoHideMenuBar: true,
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false
+        sandbox: false,
+        backgroundThrottling: false
       }
     });
 
@@ -67,6 +79,12 @@ export class WindowManager {
         void shell.openExternal(url);
       }
       return { action: 'deny' };
+    });
+
+    win.webContents.on('did-finish-load', () => {
+      if (!win.isDestroyed()) {
+        win.webContents.setZoomFactor(this.currentUiZoom);
+      }
     });
 
     win.on('restore', () => {
@@ -83,6 +101,19 @@ export class WindowManager {
     loadRoute(win, 'deck');
     this.deckWindow = win;
     return win;
+  }
+
+  public applyUiZoom(zoomFactor: number): void {
+    this.currentUiZoom = clampZoom(zoomFactor);
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.webContents.setZoomFactor(this.currentUiZoom);
+    }
+  }
+
+  public sendToDeck(channel: string, payload?: unknown): void {
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.webContents.send(channel, payload);
+    }
   }
 
   /**
@@ -109,8 +140,8 @@ export class WindowManager {
     if (!this.overlayWindow || this.overlayWindow.isDestroyed()) {
       const primary = screen.getPrimaryDisplay();
       const wa = primary.workArea;
-      const defaultWidth = Math.min(920, Math.round(wa.width * 0.68));
-      const defaultHeight = 215;
+      const defaultWidth = Math.min(1020, Math.round(wa.width * 0.72));
+      const defaultHeight = 250;
       const initialBounds: OverlayBounds = settings.overlayBounds ?? {
         x: Math.round(wa.x + (wa.width - defaultWidth) / 2),
         y: Math.round(wa.y + wa.height - defaultHeight - 28),
@@ -123,8 +154,8 @@ export class WindowManager {
         y: initialBounds.y,
         width: initialBounds.width,
         height: initialBounds.height,
-        minWidth: 320,
-        minHeight: 96,
+        minWidth: 340,
+        minHeight: 110,
         transparent: true,
         frame: false,
         hasShadow: false,

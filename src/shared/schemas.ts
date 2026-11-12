@@ -47,6 +47,14 @@ export const SubtitleTextColorSchema = z.enum([
 
 export const SourceOcrLanguageSchema = z.enum(['auto', 'en-US', 'fr-FR']);
 
+export const ArabicVoiceIdSchema = z.enum([
+  'ar-SA-ZariyahNeural',
+  'ar-MA-MounaNeural',
+  'ar-EG-SalmaNeural',
+  'ar-LB-LaylaNeural',
+  'ar-AE-FatimaNeural'
+]);
+
 export const CaptureRegionSchema = z.object({
   displayId: z.number(),
   x: z.number(),
@@ -119,22 +127,31 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   appearance: {
     theme: 'cinema_box',
     fontFamily: 'ibm_plex',
-    fontSizePx: 27,
+    fontSizePx: 34,
     textColor: 'pure_white',
     bgOpacity: 0.86,
     strokeWidthPx: 4,
     showOriginalText: false,
     showSpeakerOriginal: true,
     balanceLines: true,
-    maxCharsPerLine: 54,
-    excludeOverlayFromCapture: true
+    maxCharsPerLine: 52,
+    excludeOverlayFromCapture: true,
+    uiZoom: 1.25
+  },
+  voice: {
+    enabled: true,
+    voiceId: 'ar-SA-ZariyahNeural',
+    volume: 0.9,
+    rate: 1.04,
+    readChoices: false
   },
   hotkeys: {
     translateOnce: 'Alt+Q',
     toggleAutoWatch: 'Alt+W',
     selectRegion: 'Alt+R',
     toggleOverlayLock: 'Alt+L',
-    toggleOverlayVisible: 'Alt+H'
+    toggleOverlayVisible: 'Alt+H',
+    toggleVoice: 'Alt+V'
   },
   glossary: []
 };
@@ -170,24 +187,35 @@ export const AppSettingsSchema = z.object({
     .object({
       theme: OverlayThemeSchema.default('cinema_box'),
       fontFamily: ArabicFontFamilySchema.default('ibm_plex'),
-      fontSizePx: z.number().min(16).max(56).default(27),
+      fontSizePx: z.number().min(16).max(64).default(34),
       textColor: SubtitleTextColorSchema.default('pure_white'),
       bgOpacity: z.number().min(0).max(1).default(0.86),
       strokeWidthPx: z.number().min(0).max(10).default(4),
       showOriginalText: z.boolean().default(false),
       showSpeakerOriginal: z.boolean().default(true),
       balanceLines: z.boolean().default(true),
-      maxCharsPerLine: z.number().min(28).max(110).default(54),
-      excludeOverlayFromCapture: z.boolean().default(true)
+      maxCharsPerLine: z.number().min(28).max(110).default(52),
+      excludeOverlayFromCapture: z.boolean().default(true),
+      uiZoom: z.number().min(0.85).max(1.65).default(1.25)
     })
     .default(DEFAULT_APP_SETTINGS.appearance),
+  voice: z
+    .object({
+      enabled: z.boolean().default(true),
+      voiceId: ArabicVoiceIdSchema.default('ar-SA-ZariyahNeural'),
+      volume: z.number().min(0).max(1).default(0.9),
+      rate: z.number().min(0.7).max(1.5).default(1.04),
+      readChoices: z.boolean().default(false)
+    })
+    .default(DEFAULT_APP_SETTINGS.voice),
   hotkeys: z
     .object({
       translateOnce: z.string().default('Alt+Q'),
       toggleAutoWatch: z.string().default('Alt+W'),
       selectRegion: z.string().default('Alt+R'),
       toggleOverlayLock: z.string().default('Alt+L'),
-      toggleOverlayVisible: z.string().default('Alt+H')
+      toggleOverlayVisible: z.string().default('Alt+H'),
+      toggleVoice: z.string().default('Alt+V')
     })
     .default(DEFAULT_APP_SETTINGS.hotkeys),
   glossary: z.array(GlossaryEntrySchema).default([])

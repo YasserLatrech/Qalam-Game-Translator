@@ -37,37 +37,40 @@ export function normalizeArabicPunctuation(input: string): string {
 
   let out = input;
 
-  // Remove ugly French-style spaces before punctuation marks in Arabic sentences
-  out = out.replace(/([\u0600-\u06FF])\s+([,،;؛?؟!:])/g, '$1$2');
+  // Normalize spaced OCR dots (". . ." or "..") and unicode ellipsis into clean "..."
+  out = out.replace(/…/g, '...');
+  out = out.replace(/(?:\.\s+){2,}\./g, '...');
+  out = out.replace(/\.{4,}/g, '...');
 
-  // Convert Latin comma/semicolon/question mark right after Arabic letters into Arabic equivalents
-  // Leaves numbers like 1,250 untouched because '1' is not in [\u0600-\u06FF]
-  out = out.replace(/([\u0600-\u06FF]),/g, '$1،');
+  // Remove stray spaces BEFORE punctuation marks (including periods and ellipses) in Arabic text
+  out = out.replace(/([\u0600-\u06FF])\s+(\.{3}|[.,،;؛?؟!:])/g, '$1$2');
+
+  // Convert ANY non-numeric Latin comma in an Arabic line into Arabic comma '،'
+  // Leaves numbers like 1,250 untouched because both sides are digits
+  out = out.replace(/(?<!\d),(?!\d)/g, '،');
   out = out.replace(/([\u0600-\u06FF]);/g, '$1؛');
   out = out.replace(/([\u0600-\u06FF])\?/g, '$1؟');
 
-  // Ensure a clean space after Arabic comma/semicolon when immediately followed by an Arabic word
-  out = out.replace(/([،؛])([\u0600-\u06FF])/g, '$1 $2');
+  // Ensure a clean single space AFTER Arabic comma, semicolon, ellipsis, period, !, or ؟
+  // when immediately followed by an Arabic word
+  out = out.replace(/(\.{3}|[،؛.!؟:])([\u0600-\u06FF])/g, '$1 $2');
 
-  // Normalize three dots into proper clean ellipsis spacing
-  out = out.replace(/\.{4,}/g, '...');
-
-  return out;
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
 }
 
 /**
  * Isolates embedded game button prompts ([RB], [L1], (Lv. 12), +250 HP, XP)
  * inside Unicode Left-To-Right Isolates (U+2066 ... U+2069) so brackets and signs
- * never mirror or scramble inside an RTL Arabic line.
+ * never mirror or scramble inside an RTL Arabic line, WITHOUT swallowing trailing
+ * sentence periods or commas.
  */
 export function isolateEmbeddedLatinTokens(input: string): string {
   if (!ARABIC_CHAR_REGEX.test(input)) {
     return input;
   }
 
-  // Match bracketed Latin/gamepad prompts like [RB], [Ctrl+E], (Lv. 20), OR signed stats +250 HP, OR standalone Latin tokens
   const tokenPattern =
-    /(\[[A-Za-z0-9+_/\-\s]+\]|\([A-Za-z0-9+_.,/\-\s]+\)|[+-]?\d[\d,.]*\s*[A-Za-z%]+|[A-Za-z][A-Za-z0-9_+.:/-]*)/g;
+    /(\[[A-Za-z0-9+_/\-\s]+\]|\([A-Za-z0-9+_.,/\-\s]+\)|[+-]?\d[\d,.]*\s*[A-Za-z%]+|[A-Za-z](?:[A-Za-z0-9_+.:/-]*[A-Za-z0-9_+%])?)/g;
 
   const isolated = input.replace(tokenPattern, (match) => `${LRI}${match}${PDI}`);
   return `${RLI}${isolated}${PDI}`;

@@ -38,6 +38,13 @@ export type SubtitleTextColor =
 
 export type SourceOcrLanguage = 'auto' | 'en-US' | 'fr-FR';
 
+export type ArabicVoiceId =
+  | 'ar-SA-ZariyahNeural'
+  | 'ar-MA-MounaNeural'
+  | 'ar-EG-SalmaNeural'
+  | 'ar-LB-LaylaNeural'
+  | 'ar-AE-FatimaNeural';
+
 export interface CaptureRegion {
   displayId: number;
   x: number;
@@ -125,6 +132,15 @@ export interface OverlayAppearance {
   balanceLines: boolean;
   maxCharsPerLine: number;
   excludeOverlayFromCapture: boolean;
+  uiZoom: number;
+}
+
+export interface VoiceSettings {
+  enabled: boolean;
+  voiceId: ArabicVoiceId;
+  volume: number;
+  rate: number;
+  readChoices: boolean;
 }
 
 export interface HotkeyConfig {
@@ -133,6 +149,7 @@ export interface HotkeyConfig {
   selectRegion: string;
   toggleOverlayLock: string;
   toggleOverlayVisible: string;
+  toggleVoice: string;
 }
 
 export interface AppSettings {
@@ -148,6 +165,7 @@ export interface AppSettings {
   overlayLocked: boolean;
   credentials: ProviderCredentials;
   appearance: OverlayAppearance;
+  voice: VoiceSettings;
   hotkeys: HotkeyConfig;
   glossary: GlossaryEntry[];
 }
@@ -158,6 +176,12 @@ export interface RuntimeSnapshot {
   overlayState: OverlayTranslationState;
   history: DialogueTranslation[];
   lastCaptureDataUrl: string | null;
+}
+
+export interface VoiceAudioPayload {
+  id: string;
+  audioBase64: string;
+  volume: number;
 }
 
 export type ApiResponse<T> =
@@ -185,5 +209,9 @@ export interface QalamIpcBridge {
   clearContextMemory: () => Promise<ApiResponse<boolean>>;
   runSampleScene: (sample: SampleSceneInput) => Promise<ApiResponse<DialogueTranslation>>;
   testProviderConnection: () => Promise<ApiResponse<{ latencyMs: number; sampleArabic: string }>>;
+  previewVoice: (sampleText?: string) => Promise<ApiResponse<boolean>>;
+  stopVoice: () => Promise<ApiResponse<boolean>>;
   onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => () => void;
+  onVoiceAudio: (callback: (payload: VoiceAudioPayload) => void) => () => void;
+  onVoiceStop: (callback: () => void) => () => void;
 }

@@ -16,6 +16,10 @@ import {
   formatArabicSubtitle,
   normalizeArabicPunctuation
 } from '../domain/arabicFormatter';
+import {
+  isLikelySpeakerNameplate,
+  repairOcrPunctuationAndSpacing
+} from '../domain/dialogueTextNormalizer';
 import { DialogueContextMemory } from '../domain/dialogueMemory';
 import {
   computeLuminanceGrid,
@@ -36,6 +40,7 @@ import {
 } from './ports';
 
 type SnapshotListener = (snapshot: RuntimeSnapshot) => void;
+type NewDialogueListener = (translation: DialogueTranslation, settings: AppSettings) => void;
 
 const ARABIC_SCRIPT_RX = /[\u0600-\u06FF\u0750-\u077F]/g;
 const LATIN_LETTER_RX = /[A-Za-zÀ-ÿ]/g;
@@ -74,7 +79,10 @@ function isHudTelemetryNoiseLine(line: string, sourceLanguage: SourceOcrLanguage
 
 function normalizeOcrLineQuirks(line: string): string {
   // WinRT OCR occasionally reads a closing bracket ']' after uppercase button labels ([RB], [LB], [LT], [RT]) as 'I' or '|'
-  return line.trim().replace(/\[([A-Z0-9+]{1,4})[Il|](?=\s|[.,!?:;]|$)/g, '[$1]');
+  const fixedBrackets = line
+    .trim()
+    .replace(/\[([A-Z0-9+]{1,4})[Il|](?=\s|[.,!?:;]|$)/g, '[$1]');
+  return repairOcrPunctuationAndSpacing(fixedBrackets);
 }
 
 /**
@@ -141,33 +149,33 @@ export function extractCleanGameDialogue(
   }
 
   // Case 1: "SPEAKER: Dialogue..." on first narrative line
-  const colonMatch = narrativeLines[0].match(/^([A-Za-zÀ-ÿ0-9 _'-]{2,26}):\s*(.*)$/);
+  const colonMatch = narrativeLines[0].match(/^([A-Za-zÀ-ÿ0-9 .'_’-]{2,28}):\s*(.*)$/);
   if (colonMatch) {
     const speaker = colonMatch[1].trim();
     const restFirstLine = colonMatch[2].trim();
-    const remaining = [restFirstLine, ...narrativeLines.slice(1)].filter(Boolean).join(' ');
+    const remaining = repairOcrPunctuationAndSpacing(
+      [restFirstLine, ...narrativeLines.slice(1)].filter(Boolean).join(' ')
+    );
     if (remaining.length > 0 || choicesHint.length > 0) {
       return { speakerHint: speaker, bodyText: remaining, choicesHint };
     }
   }
 
-  // Case 2: Short uppercase nameplate on line 1 followed by longer dialogue on line 2+
+  // Case 2: Short ALL-CAPS or Title-Case character nameplate on line 1 followed by dialogue on line 2+
   if (
     narrativeLines.length >= 2 &&
-    narrativeLines[0].length <= 24 &&
-    /^[A-ZÀ-Ý][A-ZÀ-Ý0-9 _.'-]+$/.test(narrativeLines[0]) &&
-    narrativeLines[1].length > narrativeLines[0].length
+    isLikelySpeakerNameplate(narrativeLines[0], narrativeLines[1])
   ) {
     return {
-      speakerHint: narrativeLines[0],
-      bodyText: narrativeLines.slice(1).join(' '),
+      speakerHint: narrativeLines[0].trim(),
+      bodyText: repairOcrPunctuationAndSpacing(narrativeLines.slice(1).join(' ')),
       choicesHint
     };
   }
 
   return {
     speakerHint: null,
-    bodyText: narrativeLines.join(' '),
+    bodyText: repairOcrPunctuationAndSpacing(narrativeLines.join(' ')),
     choicesHint
   };
 }
@@ -183,7 +191,7 @@ export function splitSpeakerFromOcrText(rawOcr: string): {
 function normalizeForDedup(text: string): string {
   return text
     .toLowerCase()
-    .replace(/[^a-zà-ÿ0-9\u3040-\u30ff\u4e00-\u9faf]+/gi, '')
+    .replace(/[^a-zà-ÿ0-9?!\u3040-\u30ff\u4e00-\u9faf]+/gi, '')
     .trim();
 }
 
@@ -204,6 +212,7 @@ export class TranslationService {
   });
   private readonly providerMap = new Map<AiProviderId, AiTranslatorPort>();
   private readonly listeners = new Set<SnapshotListener>();
+  private readonly dialogueListeners = new Set<NewDialogueListener>();
 
   constructor(
     private readonly configStore: ConfigStorePort,
@@ -247,6 +256,13 @@ export class TranslationService {
     };
   }
 
+  public onDialoguePublished(listener: NewDialogueListener): () => void {
+    this.dialogueListeners.add(listener);
+    return () => {
+      this.dialogueListeners.delete(listener);
+    };
+  }
+
   private notify(): void {
     const snapshot = this.getSnapshot();
     for (const listener of this.listeners) {
@@ -285,6 +301,10 @@ export class TranslationService {
       appearance: {
         ...this.settings.appearance,
         ...(patch.appearance ?? {})
+      },
+      voice: {
+        ...this.settings.voice,
+        ...(patch.voice ?? {})
       },
       hotkeys: {
         ...this.settings.hotkeys,
@@ -482,6 +502,9 @@ export class TranslationService {
           };
           this.overlayState = { status: 'ready', current: cachedWithPreview };
           this.notify();
+          for (const dl of this.dialogueListeners) {
+            dl(cachedWithPreview, this.settings);
+          }
           return cachedWithPreview;
         }
 
@@ -705,5 +728,8 @@ export class TranslationService {
     this.history = [finalized, ...this.history].slice(0, 40);
     this.overlayState = { status: 'ready', current: finalized };
     this.notify();
+    for (const dl of this.dialogueListeners) {
+      dl(finalized, this.settings);
+    }
   }
 }

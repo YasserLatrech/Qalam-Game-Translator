@@ -6,7 +6,8 @@ import type {
   DialogueTranslation,
   QalamIpcBridge,
   RuntimeSnapshot,
-  SampleSceneInput
+  SampleSceneInput,
+  VoiceAudioPayload
 } from '../shared/types';
 
 const bridge: QalamIpcBridge = {
@@ -46,6 +47,12 @@ const bridge: QalamIpcBridge = {
       ApiResponse<{ latencyMs: number; sampleArabic: string }>
     >,
 
+  previewVoice: (sampleText?: string) =>
+    ipcRenderer.invoke('qalam:preview-voice', sampleText) as Promise<ApiResponse<boolean>>,
+
+  stopVoice: () =>
+    ipcRenderer.invoke('qalam:stop-voice') as Promise<ApiResponse<boolean>>,
+
   onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: RuntimeSnapshot) => {
       callback(snapshot);
@@ -53,6 +60,26 @@ const bridge: QalamIpcBridge = {
     ipcRenderer.on('qalam:snapshot-updated', listener);
     return () => {
       ipcRenderer.removeListener('qalam:snapshot-updated', listener);
+    };
+  },
+
+  onVoiceAudio: (callback: (payload: VoiceAudioPayload) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: VoiceAudioPayload) => {
+      callback(payload);
+    };
+    ipcRenderer.on('qalam:tts-speak', listener);
+    return () => {
+      ipcRenderer.removeListener('qalam:tts-speak', listener);
+    };
+  },
+
+  onVoiceStop: (callback: () => void) => {
+    const listener = () => {
+      callback();
+    };
+    ipcRenderer.on('qalam:tts-stop', listener);
+    return () => {
+      ipcRenderer.removeListener('qalam:tts-stop', listener);
     };
   }
 };

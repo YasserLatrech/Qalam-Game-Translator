@@ -1,0 +1,747 @@
+const COMMON_ABBREVIATIONS = new Set([
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'st',
+  'lt',
+  'capt',
+  'sgt',
+  'gen',
+  'col',
+  'maj',
+  'prof',
+  'lv',
+  'lvl',
+  'vs',
+  'no',
+  'jr',
+  'sr'
+]);
+
+const NON_NAME_CAPITALIZED_WORDS = new Set([
+  'i',
+  "i'm",
+  "i'll",
+  "i've",
+  "i'd",
+  'ok',
+  'okay',
+  // Days & months
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'january',
+  'february',
+  'march',
+  'april',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  // Compass & generic titles (translated naturally when preceding a name)
+  'north',
+  'south',
+  'east',
+  'west',
+  'northern',
+  'southern',
+  'eastern',
+  'western',
+  'god',
+  'lord',
+  'lady',
+  'sir',
+  'king',
+  'queen',
+  'prince',
+  'princess',
+  'captain',
+  'general',
+  'doctor',
+  'father',
+  'mother',
+  'brother',
+  'sister',
+  'master',
+  'commander',
+  'officer',
+  'professor',
+  'major',
+  'colonel',
+  'lieutenant',
+  'sergeant',
+  'agent',
+  'detective',
+  'chief',
+  'boss',
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'the',
+  'a',
+  'an',
+  'of',
+  'and',
+  'or',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'from'
+]);
+
+const SENTENCE_STARTER_NON_NAMES = new Set([
+  ...NON_NAME_CAPITALIZED_WORDS,
+  'wait',
+  'stop',
+  'listen',
+  'look',
+  'watch',
+  'hold',
+  'stay',
+  'keep',
+  'come',
+  'go',
+  'run',
+  'move',
+  'help',
+  'please',
+  'sorry',
+  'thanks',
+  'thank',
+  'careful',
+  'quick',
+  'hurry',
+  'easy',
+  'calm',
+  'quiet',
+  'silence',
+  'freeze',
+  'relax',
+  'attention',
+  'warning',
+  'remember',
+  'forget',
+  'take',
+  'give',
+  'tell',
+  'ask',
+  'leave',
+  'let',
+  "let's",
+  "don't",
+  'do',
+  'did',
+  'does',
+  'can',
+  'could',
+  'would',
+  'should',
+  'must',
+  'may',
+  'might',
+  'yes',
+  'no',
+  'yeah',
+  'nah',
+  'nope',
+  'sure',
+  'fine',
+  'well',
+  'alright',
+  'hey',
+  'hello',
+  'hi',
+  'greetings',
+  'welcome',
+  'goodbye',
+  'farewell',
+  'now',
+  'then',
+  'here',
+  'there',
+  'today',
+  'tonight',
+  'tomorrow',
+  'yesterday',
+  'however',
+  'besides',
+  'meanwhile',
+  'anyway',
+  'actually',
+  'honestly',
+  'frankly',
+  'perhaps',
+  'maybe',
+  'fortunately',
+  'unfortunately',
+  'strange',
+  'funny',
+  'interesting',
+  'good',
+  'great',
+  'nice',
+  'damn',
+  'hell',
+  'what',
+  'where',
+  'when',
+  'why',
+  'how',
+  'who',
+  'which',
+  'this',
+  'that',
+  'these',
+  'those',
+  'my',
+  'your',
+  'his',
+  'her',
+  'our',
+  'their',
+  'its',
+  'we',
+  'you',
+  'they',
+  'he',
+  'she',
+  'it',
+  'someone',
+  'everyone',
+  'nobody',
+  'nothing',
+  'something',
+  'everything',
+  // Common French starters
+  'attends',
+  'attendez',
+  'écoute',
+  'écoutez',
+  'regarde',
+  'regardez',
+  'oui',
+  'non',
+  'merci',
+  'pardon',
+  'bon',
+  'alors',
+  'enfin',
+  'vite',
+  'salut',
+  'bonjour'
+]);
+
+const EXACT_PHONETIC_OVERRIDES: Record<string, string> = {
+  price: 'برايس',
+  soap: 'سوب',
+  ghost: 'غوست',
+  dutch: 'داتش',
+  arthur: 'آرثر',
+  morgan: 'مورغان',
+  john: 'جون',
+  marston: 'مارستون',
+  sadie: 'سيدي',
+  micah: 'مايكا',
+  hosea: 'هوزيا',
+  geralt: 'جيرالت',
+  vesemir: 'فيسيمير',
+  ciri: 'سيري',
+  yennefer: 'ينيفير',
+  triss: 'تريس',
+  dandelion: 'داندليون',
+  melina: 'ميلينا',
+  ranni: 'راني',
+  malenia: 'مالينيا',
+  radahn: 'رادان',
+  blaidd: 'بلايث',
+  grace: 'غريس',
+  faith: 'فيث',
+  hope: 'هوب',
+  will: 'ويل',
+  bill: 'بيل',
+  mark: 'مارك',
+  ash: 'آش',
+  rose: 'روز',
+  hunter: 'هنتر',
+  miller: 'ميلر',
+  mason: 'ميسون',
+  cooper: 'كوبر',
+  archer: 'آرتشر',
+  taylor: 'تايلور',
+  ward: 'وارد',
+  reed: 'ريد',
+  clay: 'كلاي',
+  cole: 'كول',
+  wolf: 'وولف',
+  sekiro: 'سيكيرو',
+  leon: 'ليون',
+  claire: 'كلير',
+  ada: 'آدا',
+  jill: 'جيل',
+  chris: 'كريس',
+  ethan: 'إيثان',
+  snake: 'سنيك',
+  otacon: 'أوتاكون',
+  raiden: 'رايدن',
+  cloud: 'كلاود',
+  tifa: 'تيفا',
+  aerith: 'آيريث',
+  barret: 'باريت',
+  shadowheart: 'شادوهارت',
+  astarion: 'أستاريون',
+  gale: 'غيل',
+  karlach: 'كارلاك',
+  paimon: 'بايمون',
+  takemura: 'تاكيمورا',
+  panam: 'بانام',
+  judy: 'جودي',
+  jackie: 'جاكي',
+  ellie: 'إيلي',
+  joel: 'جول',
+  abby: 'آبي',
+  kratos: 'كريتوس',
+  atreus: 'أتريوس',
+  mimir: 'ميمير',
+  freya: 'فريا',
+  dawn: 'دون',
+  may: 'ماي',
+  april: 'أبريل',
+  june: 'جون',
+  max: 'ماكس',
+  chloe: 'كلوي',
+  lara: 'لارا',
+  croft: 'كروفت'
+};
+
+/**
+ * Repairs common OCR punctuation & spacing glitches in game subtitles BEFORE translation:
+ * - Normalizes spaced dots (`. . .`, `..`, `,..`, `…`) into clean `...`
+ * - Inserts missing spaces after `,`, `.`, `!`, `?`, `;`, `:` so MT engines never
+ *   confuse `Wait.Don't` or `move,Faith` with domain names/filenames!
+ * - Removes stray OCR spaces before punctuation (`Wait , Geralt .` -> `Wait, Geralt.`)
+ */
+export function repairOcrPunctuationAndSpacing(raw: string): string {
+  if (!raw) return '';
+
+  let out = raw
+    // Normalize smart quotes & unicode ellipses
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[…‥]+/g, '...');
+
+  // Convert spaced OCR dots like ". . ." or ",.." or ".,." or ".." into "..."
+  out = out.replace(/(?:[.,]\s*){2,}\./g, '...');
+  out = out.replace(/\.{2,}/g, '...');
+
+  // Remove spaces BEFORE comma, semicolon, colon, !, ?
+  out = out.replace(/\s+([,;:!?])/g, '$1');
+
+  // Remove space BEFORE a single period (without breaking "...")
+  out = out.replace(/([^\s.])\s+\.(?!\.)/g, '$1.');
+  // Remove space BEFORE "..." when attached to a word ("Wait ..." -> "Wait...")
+  out = out.replace(/([A-Za-zÀ-ÿ0-9'"])\s+\.\.\./g, '$1...');
+
+  // Ensure a space AFTER "..." when immediately followed by a letter/quote ("Wait...Grace" -> "Wait... Grace")
+  out = out.replace(/\.\.\.([A-Za-zÀ-ÿ"'])/g, '... $1');
+
+  // Ensure a space AFTER comma when followed by a letter (preserving numbers like 1,250)
+  out = out.replace(/([A-Za-zÀ-ÿ'"\]\)])\s*,\s*([A-Za-zÀ-ÿ"'])/g, '$1, $2');
+
+  // Ensure a space AFTER !, ?, ; when followed by a letter/number
+  out = out.replace(/([!?;])([A-Za-zÀ-ÿ0-9"'])/g, '$1 $2');
+
+  // Ensure a space AFTER : when followed by a letter (excluding timestamps like 12:30)
+  out = out.replace(/([A-Za-zÀ-ÿ]):([A-Za-zÀ-ÿ"'])/g, '$1: $2');
+
+  // Ensure a space AFTER a single period when glued to the next word:
+  // e.g. "Wait.Don't" -> "Wait. Don't", "Mr.Price" -> "Mr. Price", "here.go" -> "here. go"
+  // Preserves single-letter initials like "U.S." or "A.J."
+  out = out.replace(
+    /\b([A-Za-zÀ-ÿ]{2,})\.([A-Za-zÀ-ÿ]{2,})/g,
+    (full, left: string, right: string) => {
+      const rightLower = right.toLowerCase();
+      if (
+        rightLower === 'com' ||
+        rightLower === 'net' ||
+        rightLower === 'org' ||
+        rightLower === 'exe'
+      ) {
+        return full;
+      }
+      return `${left}. ${right}`;
+    }
+  );
+  // Also handle "Wait.I" or "here.A" (word of 2+ letters followed by '.' and Capital letter)
+  out = out.replace(/\b([A-Za-zÀ-ÿ]{2,})\.([A-ZÀ-Ý])\b/g, '$1. $2');
+
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+/**
+ * Determines if Line 1 of a multi-line OCR block is a Character Nameplate
+ * (supports both ALL CAPS like `VESEMIR` and Title Case like `Arthur Morgan` or `Melina`).
+ */
+export function isLikelySpeakerNameplate(line1: string, line2?: string): boolean {
+  const trimmed = line1.trim();
+  if (trimmed.length < 2 || trimmed.length > 28) return false;
+
+  // Nameplates do not end with dialogue sentence punctuation
+  if (/[.!?,;…"']$/.test(trimmed)) return false;
+
+  // Case A: ALL CAPS nameplate ("VESEMIR", "SOLDIER 76")
+  if (/^[A-ZÀ-Ý][A-ZÀ-Ý0-9 _.'-]+$/.test(trimmed)) {
+    if (line2 && line2.trim().length <= trimmed.length && trimmed.includes(' ')) {
+      return false;
+    }
+    return true;
+  }
+
+  // Case B: Title-Case nameplate ("Arthur Morgan", "Melina", "Captain Price", "Geralt of Rivia")
+  const words = trimmed.split(/\s+/);
+  if (words.length < 1 || words.length > 4) return false;
+
+  // Single-word line 1 must not be a common dialogue starter ("Wait", "Hello", "Listen")
+  if (words.length === 1) {
+    const cleanWord = words[0].replace(/['’]s$/i, '').toLowerCase();
+    if (SENTENCE_STARTER_NON_NAMES.has(cleanWord)) {
+      return false;
+    }
+    if (!/^[A-ZÀ-Ý][a-zà-ÿ'’-]{1,22}$/.test(words[0])) {
+      return false;
+    }
+    return Boolean(line2 && line2.trim().length > trimmed.length);
+  }
+
+  // Multi-word nameplate: every word is either a small name particle ("of", "the", "de", "van", "von")
+  // or starts with a Capital Letter (including titles like "Dr.", "Capt.", Roman numerals "II", "VII")
+  const particles = new Set(['of', 'the', 'de', 'da', 'di', 'van', 'von', 'al', 'el', 'la', 'le']);
+  const firstLower = words[0].replace(/\.$/, '').toLowerCase();
+  if (
+    firstLower === 'the' &&
+    words.length === 2 &&
+    SENTENCE_STARTER_NON_NAMES.has(words[1].toLowerCase())
+  ) {
+    return false;
+  }
+  // Reject normal sentences whose 2nd word happens to be 'I' ("Wait I...")
+  if (words[1] === 'I' || words[1]?.startsWith("I'")) {
+    return false;
+  }
+  // Reject if word 0 is a normal sentence verb/pronoun/question ("Keep Your...", "We Need...")
+  const sentenceOpeners = new Set([
+    'keep',
+    'hold',
+    'stay',
+    'wait',
+    'look',
+    'listen',
+    'we',
+    'you',
+    'they',
+    'he',
+    'she',
+    'it',
+    'this',
+    'that',
+    'what',
+    'where',
+    'when',
+    'why',
+    'how',
+    'who',
+    'do',
+    'don',
+    "don't",
+    'can',
+    'let',
+    "let's"
+  ]);
+  if (sentenceOpeners.has(firstLower)) {
+    return false;
+  }
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (i > 0 && particles.has(w.toLowerCase())) continue;
+    if (!/^[A-ZÀ-Ý][A-Za-zÀ-ÿ0-9.'’-]*$/.test(w)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function isSentenceStartBefore(text: string, wordStartIndex: number): boolean {
+  let i = wordStartIndex - 1;
+  while (i >= 0 && /\s/.test(text[i])) {
+    i--;
+  }
+  if (i < 0) return true;
+
+  const prevChar = text[i];
+  // Opening quotes / brackets / dashes before a word
+  if (prevChar === '"' || prevChar === "'" || prevChar === '(' || prevChar === '[' || prevChar === '—') {
+    let j = i - 1;
+    while (j >= 0 && /\s/.test(text[j])) j--;
+    if (j < 0) return true;
+    if (/[.!?:;\n]/.test(text[j])) return true;
+  }
+
+  if (prevChar === '!' || prevChar === '?' || prevChar === ':' || prevChar === '\n') {
+    return true;
+  }
+
+  if (prevChar === '.') {
+    // Check if this period belongs to an abbreviation like "Mr." or "Dr." or "Capt."
+    const beforeDot = text.slice(0, i);
+    const abbrMatch = beforeDot.match(/\b([A-Za-z]{1,5})$/);
+    if (abbrMatch && COMMON_ABBREVIATIONS.has(abbrMatch[1].toLowerCase())) {
+      return false; // After "Mr.", the next capitalized word IS a Proper Name!
+    }
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Extracts Proper Names (which always start with a Capital Letter!) from a dialogue line:
+ * 1) Mid-sentence Capitalized words/phrases (e.g. after a comma `, Dutch`, `, Soap`, or after verbs/prepositions `until Bill`, `near Rose's`)
+ * 2) Vocative Capitalized names at the start of a clause followed immediately by a comma (`Grace, listen to me.`)
+ * 3) Sentence-initial `Will` when followed by a verb like `is/was/has` (`Will is still inside`)
+ * 4) Any Capitalized word matching `knownNames` from earlier lines in the scene.
+ */
+export function extractProperNamesFromDialogue(
+  repairedText: string,
+  knownNames: ReadonlySet<string> = new Set()
+): string[] {
+  const found = new Set<string>();
+  const knownLower = new Set(Array.from(knownNames, (n) => n.toLowerCase()));
+
+  // Match Title-Case words (1 or 2 consecutive Title-Case words like "Arthur Morgan")
+  const wordRegex = /\b([A-ZÀ-Ý][a-zà-ÿ'’-]{1,22})(?:\s+([A-ZÀ-Ý][a-zà-ÿ'’-]{1,22}))?\b/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = wordRegex.exec(repairedText)) !== null) {
+    const startIdx = match.index;
+    const rawFirst = match[1];
+    const rawSecond = match[2];
+
+    const cleanFirst = rawFirst.replace(/['’]s$/i, '');
+    const firstLower = cleanFirst.toLowerCase();
+
+    const atStart = isSentenceStartBefore(repairedText, startIdx);
+
+    // If two consecutive Title-Case words (e.g., "Arthur Morgan" or "Captain Price")
+    if (rawSecond) {
+      const cleanSecond = rawSecond.replace(/['’]s$/i, '');
+      const secondLower = cleanSecond.toLowerCase();
+
+      // e.g. "Captain Price" -> "Captain" is a title, "Price" is the proper name
+      if (NON_NAME_CAPITALIZED_WORDS.has(firstLower)) {
+        if (!NON_NAME_CAPITALIZED_WORDS.has(secondLower) && cleanSecond.length >= 2) {
+          found.add(cleanSecond);
+        }
+        continue;
+      }
+
+      // If at start of sentence and word 1 is a normal sentence opener ("Keep Your..."), skip word 1
+      if (atStart && SENTENCE_STARTER_NON_NAMES.has(firstLower)) {
+        if (!NON_NAME_CAPITALIZED_WORDS.has(secondLower) && cleanSecond.length >= 2) {
+          found.add(cleanSecond);
+        }
+        continue;
+      }
+
+      if (!NON_NAME_CAPITALIZED_WORDS.has(secondLower)) {
+        found.add(`${cleanFirst} ${cleanSecond}`);
+        continue;
+      }
+    }
+
+    if (NON_NAME_CAPITALIZED_WORDS.has(firstLower)) {
+      continue;
+    }
+
+    if (!atStart) {
+      // Mid-sentence Capitalized Word -> Proper Name!
+      found.add(cleanFirst);
+      continue;
+    }
+
+    // At sentence start:
+    // 1. Known character name from scene/speaker
+    if (knownLower.has(firstLower)) {
+      found.add(cleanFirst);
+      continue;
+    }
+
+    // 2. "Will is / was / has / had / said / went / knows / wants / needs"
+    if (firstLower === 'will') {
+      const after = repairedText.slice(startIdx + rawFirst.length);
+      if (/^\s+(?:is|was|has|had|said|went|knows|wants|needs|can|will|died|left)\b/i.test(after)) {
+        found.add(cleanFirst);
+        continue;
+      }
+    }
+
+    // 3. Vocative Name at start of sentence followed immediately by a comma: "Grace, listen to me."
+    if (!SENTENCE_STARTER_NON_NAMES.has(firstLower)) {
+      const after = repairedText.slice(startIdx + rawFirst.length);
+      if (/^,\s+[a-zà-ÿ]/i.test(after)) {
+        found.add(cleanFirst);
+      }
+    }
+  }
+
+  return Array.from(found);
+}
+
+function transliterateSingleWord(word: string): string {
+  const clean = word.replace(/['’]s$/i, '').trim();
+  if (!clean) return '';
+
+  const lower = clean.toLowerCase();
+  if (EXACT_PHONETIC_OVERRIDES[lower]) {
+    return EXACT_PHONETIC_OVERRIDES[lower];
+  }
+
+  let s = lower;
+  // Digraphs & trigraphs first
+  s = s
+    .replace(/tch/g, 'تش')
+    .replace(/sh/g, 'ش')
+    .replace(/ch/g, 'تش')
+    .replace(/th/g, 'ث')
+    .replace(/ph/g, 'ف')
+    .replace(/gh/g, 'غ')
+    .replace(/kh/g, 'خ')
+    .replace(/ck/g, 'ك')
+    .replace(/qu/g, 'كو')
+    .replace(/oo/g, 'و')
+    .replace(/ee/g, 'ي')
+    .replace(/ea/g, 'ي')
+    .replace(/ai|ay/g, 'اي')
+    .replace(/ou|ow/g, 'او');
+
+  // Initial vowel gets Alef/Hamza carrier in Arabic transliteration
+  s = s
+    .replace(/^a/, 'أ')
+    .replace(/^e/, 'إي')
+    .replace(/^i/, 'إي')
+    .replace(/^o/, 'أو')
+    .replace(/^u/, 'أو');
+
+  // Remaining single characters
+  const charMap: Record<string, string> = {
+    a: 'ا',
+    b: 'ب',
+    c: 'ك',
+    d: 'د',
+    e: 'ي',
+    f: 'ف',
+    g: 'غ',
+    h: 'ه',
+    i: 'ي',
+    j: 'ج',
+    k: 'ك',
+    l: 'ل',
+    m: 'م',
+    n: 'ن',
+    o: 'و',
+    p: 'ب',
+    q: 'ك',
+    r: 'ر',
+    s: 'س',
+    t: 'ت',
+    u: 'و',
+    v: 'ف',
+    w: 'و',
+    x: 'كس',
+    y: 'ي',
+    z: 'ز',
+    '-': ' '
+  };
+
+  let out = '';
+  for (const ch of s) {
+    out += charMap[ch] ?? ch;
+  }
+
+  // Collapse duplicate identical Arabic long vowels ("يي" -> "ي", "اا" -> "ا")
+  out = out.replace(/ا{2,}/g, 'ا').replace(/ي{2,}/g, 'ي').replace(/و{2,}/g, 'و');
+  return out;
+}
+
+/**
+ * Clean phonetic Latin-to-Arabic transliterator for Proper Names when offline or when
+ * an MT engine mistakenly translates a character's name as a common dictionary noun
+ * (e.g. `Soap` -> `سوب`, `Dutch` -> `داتش`, `Price` -> `برايس`, `Faith` -> `فيث`).
+ */
+export function transliterateLatinNameToArabic(fullName: string): string {
+  const titleMap: Record<string, string> = {
+    captain: 'الكابتن',
+    capt: 'الكابتن',
+    doctor: 'الدكتور',
+    dr: 'د.',
+    professor: 'البروفيسور',
+    prof: 'البروفيسور',
+    general: 'الجنرال',
+    gen: 'الجنرال',
+    commander: 'القائد',
+    lord: 'اللورد',
+    lady: 'الليدي',
+    sir: 'السير',
+    king: 'الملك',
+    queen: 'الملكة',
+    prince: 'الأمير',
+    princess: 'الأميرة',
+    father: 'الأب',
+    mother: 'الأم',
+    sister: 'الأخت',
+    brother: 'الأخ',
+    agent: 'العميل',
+    detective: 'المحقق',
+    officer: 'الضابط',
+    sergeant: 'الرقيب',
+    sgt: 'الرقيب',
+    lieutenant: 'الملازم',
+    lt: 'الملازم',
+    mr: 'السيد',
+    mrs: 'السيدة',
+    ms: 'الآنسة'
+  };
+
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  return parts
+    .map((part, idx) => {
+      const cleanTitle = part.replace(/\.$/, '').toLowerCase();
+      if (idx === 0 && titleMap[cleanTitle]) {
+        return titleMap[cleanTitle];
+      }
+      if (/^(?:of|de|van|von)$/i.test(part)) {
+        return 'من';
+      }
+      if (/^[IVX]+$/.test(part)) {
+        return part;
+      }
+      return transliterateSingleWord(part);
+    })
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function hasExactPhoneticOverride(word: string): boolean {
+  return Boolean(EXACT_PHONETIC_OVERRIDES[word.trim().toLowerCase()]);
+}
