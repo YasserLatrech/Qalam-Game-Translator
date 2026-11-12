@@ -112,6 +112,7 @@ async function speakArabicLine(
   const clauses = splitArabicIntoSmoothClauses(cleaned);
   if (clauses.length === 0) return false;
 
+  const isPreview = utteranceId.startsWith('preview-');
   const seq = ++speechSeq;
   const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
 
@@ -122,6 +123,12 @@ async function speakArabicLine(
   );
   if (!firstSynthesized || seq !== speechSeq) {
     return false;
+  }
+  if (!isPreview) {
+    const activeCurr = service?.getSnapshot().overlayState.current;
+    if (!activeCurr || activeCurr.id !== utteranceId) {
+      return false;
+    }
   }
 
   const firstPayload: VoiceAudioPayload = {
@@ -138,6 +145,12 @@ async function speakArabicLine(
       .synthesizeSmoothAudio(clauses[1], settings.voice, openAiKey)
       .then((secondSynthesized) => {
         if (!secondSynthesized || seq !== speechSeq || !windowManager) return;
+        if (!isPreview) {
+          const activeCurr = service?.getSnapshot().overlayState.current;
+          if (!activeCurr || activeCurr.id !== utteranceId) {
+            return;
+          }
+        }
         const secondPayload: VoiceAudioPayload = {
           id: `${utteranceId}-part2`,
           audioBase64: secondSynthesized.audioBase64,
@@ -572,7 +585,8 @@ async function bootstrap(): Promise<void> {
   });
 
   service.onDialoguePublished((translation, settings) => {
-    if (!settings.voice.enabled) return;
+    if (!settings.voice.enabled || !translation.hasDialogue) return;
+    if (!translation.arabicRaw.trim() && translation.choices.length === 0) return;
     const speechText = prepareArabicSpeechText(
       translation.arabicSpoken || translation.arabicRaw,
       translation.choices,
@@ -580,6 +594,10 @@ async function bootstrap(): Promise<void> {
     );
     if (!speechText) return;
     void speakArabicLine(translation.id, speechText, settings).catch(() => undefined);
+  });
+
+  service.onDialogueCleared(() => {
+    stopActiveSpeech();
   });
 
   wireIpcHandlers();

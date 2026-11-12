@@ -426,6 +426,21 @@ export class QuickFreeProvider implements AiTranslatorPort {
     settings: AppSettings
   ): Promise<AiStructuredPayload> {
     const { speaker, dialogue, choices } = extractDialogueAndChoicesFromPrompt(userPrompt);
+    const meaningfulBody = dialogue
+      .replace(/[^A-Za-zÀ-ÿ\u3040-\u30ff\u4e00-\u9faf]/g, '')
+      .trim();
+
+    if ((!dialogue.trim() || meaningfulBody.length < 2) && choices.length === 0) {
+      return {
+        hasDialogue: false,
+        kind: 'dialogue',
+        speaker: null,
+        speakerOriginal: null,
+        arabic: '',
+        choices: [],
+        original: ''
+      };
+    }
 
     if (speaker) {
       this.rememberCharacterName(speaker);

@@ -45,11 +45,16 @@ type NewDialogueListener = (translation: DialogueTranslation, settings: AppSetti
 
 const ARABIC_SCRIPT_RX = /[\u0600-\u06FF\u0750-\u077F]/g;
 const LATIN_LETTER_RX = /[A-Za-zÀ-ÿ]/g;
+const REAL_WORD_RX = /[A-Za-zÀ-ÿ]{2,}|[\u3040-\u30ff\u4e00-\u9faf]{1,}|[\u0600-\u06FF]{2,}/;
 
 export interface ExtractedGameDialogue {
   speakerHint: string | null;
   bodyText: string;
   choicesHint: string[];
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isHudTelemetryNoiseLine(line: string, sourceLanguage: SourceOcrLanguage): boolean {
@@ -65,17 +70,44 @@ function isHudTelemetryNoiseLine(line: string, sourceLanguage: SourceOcrLanguage
     }
   }
 
-  // Ignore URLs, FPS/GPU/Ping overlays, pure counters/timestamps, or single compass letters
+  // Ignore URLs, FPS/GPU/Ping overlays, bare stats/counters, or single compass letters
   if (/^https?:\/\//i.test(trimmed)) return true;
   if (/\b\d+\s*fps\b/i.test(trimmed)) return true;
   if (/\b(?:gpu|cpu|ping|ms|ram)\b.*\d+/i.test(trimmed) && trimmed.length < 36) return true;
+  if (/^(?:HP|MP|SP|XP|AP|LV|LVL)\s*[:.]?\s*\d[\d\s/%]*$/i.test(trimmed)) return true;
+  if (/^\d{1,4}\s*[x×/]\s*\d{1,4}$/i.test(trimmed)) return true;
   if (/^[\d\s.,:%/+\-x×|()[\]]+$/.test(trimmed)) return true;
   if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(trimmed)) return true;
+  // Ignore stroke-like OCR hallucinations on foliage/textures (e.g. "II", "ll", "vv", "| l")
+  if (/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(trimmed)) return true;
 
   const letterCount = trimmed.match(LATIN_LETTER_RX)?.length ?? 0;
-  if (letterCount < 2) return true;
+  if (letterCount < 2 || !REAL_WORD_RX.test(trimmed)) return true;
 
   return false;
+}
+
+export function hasReadableDialogueText(extracted: ExtractedGameDialogue): boolean {
+  if (extracted.choicesHint.length > 0) {
+    return true;
+  }
+  const body = extracted.bodyText.trim();
+  if (!body) {
+    return false;
+  }
+  if (/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(body)) {
+    return false;
+  }
+  return REAL_WORD_RX.test(body);
+}
+
+function buildCompletenessSignature(extracted: ExtractedGameDialogue): string {
+  const parts = [
+    extracted.speakerHint?.trim() ?? '',
+    extracted.bodyText.trim().replace(/\s+/g, ' '),
+    extracted.choicesHint.map((c) => c.trim()).join('|')
+  ];
+  return parts.join('\n').toLowerCase();
 }
 
 function normalizeOcrLineQuirks(line: string): string {
@@ -93,7 +125,8 @@ function normalizeOcrLineQuirks(line: string): string {
  */
 export function extractCleanGameDialogue(
   ocrInput: StructuredOcrResult | string,
-  sourceLanguage: SourceOcrLanguage = 'auto'
+  sourceLanguage: SourceOcrLanguage = 'auto',
+  restrictToLowerBandIfFullScreen = true
 ): ExtractedGameDialogue {
   let candidateLines: string[];
 
@@ -112,8 +145,12 @@ export function extractCleanGameDialogue(
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => !isHudTelemetryNoiseLine(l, sourceLanguage));
-    } else if (ocrInput.bitmapHeight >= 360 && validBoxes.length > 1) {
-      // Full-window capture detected: prefer lines in the lower 55% subtitle/choices band if present
+    } else if (
+      restrictToLowerBandIfFullScreen &&
+      ocrInput.bitmapHeight >= 360 &&
+      validBoxes.length > 1
+    ) {
+      // Full-window fallback capture (when no region is drawn): focus on lower subtitle band
       const dialogueBandCutoffY = ocrInput.bitmapHeight * 0.45;
       const lowerBand = validBoxes.filter((b) => b.y + b.h >= dialogueBandCutoffY);
       const lowerCharCount = lowerBand.reduce((acc, b) => acc + b.text.length, 0);
@@ -204,16 +241,18 @@ export class TranslationService {
   private isAutoWatching = false;
   private isBusyTranslating = false;
   private lastDedupSignature = '';
+  private directOcrBlockedUntil = 0;
 
   private readonly memory = new DialogueContextMemory(8, 60);
   private readonly stability = new FrameStabilityDetector({
     changeThreshold: 3.2,
-    settleThreshold: 1.5,
-    maxStabilizingTicks: 3
+    settleThreshold: 1.2,
+    maxStabilizingTicks: 4
   });
   private readonly providerMap = new Map<AiProviderId, AiTranslatorPort>();
   private readonly listeners = new Set<SnapshotListener>();
   private readonly dialogueListeners = new Set<NewDialogueListener>();
+  private readonly dialogueClearedListeners = new Set<() => void>();
 
   constructor(
     private readonly configStore: ConfigStorePort,
@@ -243,6 +282,22 @@ export class TranslationService {
     return () => {
       this.dialogueListeners.delete(listener);
     };
+  }
+
+  public onDialogueCleared(listener: () => void): () => void {
+    this.dialogueClearedListeners.add(listener);
+    return () => {
+      this.dialogueClearedListeners.delete(listener);
+    };
+  }
+
+  private clearActiveDialogue(): void {
+    this.lastDedupSignature = '';
+    this.overlayState = { status: 'idle', current: null };
+    this.notify();
+    for (const cb of this.dialogueClearedListeners) {
+      cb();
+    }
   }
 
   private notify(): void {
@@ -408,6 +463,70 @@ export class TranslationService {
     }
   }
 
+  private async readSingleOcrSnapshot(includePreview: boolean): Promise<{
+    extracted: ExtractedGameDialogue;
+    previewDataUrl?: string;
+    supportsMultiPass: boolean;
+  }> {
+    let ocrData: StructuredOcrResult | string | null = null;
+    let previewDataUrl: string | undefined;
+
+    if (this.localOcr.extractFromScreenRegion && Date.now() >= this.directOcrBlockedUntil) {
+      try {
+        const directOcr = await this.localOcr.extractFromScreenRegion(
+          this.settings.captureRegion,
+          this.settings.sourceLanguage,
+          includePreview
+        );
+        if (directOcr) {
+          previewDataUrl = directOcr.previewDataUrl;
+          ocrData = directOcr;
+        }
+      } catch {
+        this.directOcrBlockedUntil = Date.now() + 30_000;
+        ocrData = null;
+      }
+    }
+
+    if (!ocrData) {
+      const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion);
+      previewDataUrl = frame.dataUrl;
+      const grid = computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height);
+      this.stability.markTranslated(grid);
+
+      if (this.localOcr.extractStructured) {
+        ocrData = await this.localOcr.extractStructured(
+          frame.pngBase64,
+          this.settings.sourceLanguage
+        );
+      } else {
+        const plain = await this.localOcr.extractText(
+          frame.pngBase64,
+          this.settings.sourceLanguage
+        );
+        return {
+          extracted: extractCleanGameDialogue(
+            plain,
+            this.settings.sourceLanguage,
+            this.settings.captureRegion === null
+          ),
+          previewDataUrl,
+          supportsMultiPass: false
+        };
+      }
+    }
+
+    return {
+      extracted: extractCleanGameDialogue(
+        ocrData,
+        this.settings.sourceLanguage,
+        this.settings.captureRegion === null
+      ),
+      previewDataUrl,
+      supportsMultiPass: true
+    };
+  }
+
   public async translateCurrentScreen(isFromAutoWatch = false): Promise<DialogueTranslation | null> {
     if (this.isBusyTranslating) {
       return this.overlayState.current;
@@ -416,11 +535,6 @@ export class TranslationService {
     this.isBusyTranslating = true;
     const startedAt = Date.now();
     const previousCurrent = this.overlayState.current;
-    this.overlayState = {
-      status: 'translating',
-      current: previousCurrent
-    };
-    this.notify();
 
     try {
       const provider = this.resolveProvider();
@@ -435,6 +549,12 @@ export class TranslationService {
       let payload: AiStructuredPayload;
 
       if (usesVision) {
+        this.overlayState = {
+          status: 'translating',
+          current: previousCurrent
+        };
+        this.notify();
+
         const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion);
         this.lastCaptureDataUrl = frame.dataUrl;
         const grid = computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height);
@@ -446,76 +566,77 @@ export class TranslationService {
           this.settings
         );
       } else {
-        let ocrData: StructuredOcrResult | string | null = null;
+        let activeSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
 
-        if (this.localOcr.extractFromScreenRegion) {
-          try {
-            // Fast direct GDI + RAM BMP + WinRT OCR path (~35ms total, zero full-screen PNG overhead!)
-            const directOcr = await this.localOcr.extractFromScreenRegion(
-              this.settings.captureRegion,
-              this.settings.sourceLanguage,
-              !isFromAutoWatch
-            );
-            if (directOcr) {
-              if (directOcr.previewDataUrl) {
-                this.lastCaptureDataUrl = directOcr.previewDataUrl;
-              }
-              ocrData = directOcr;
-
-              if (!isFromAutoWatch) {
-                try {
-                  const bmp = await this.screenCapture.captureBitmapOnly(
-                    this.settings.captureRegion
-                  );
-                  this.stability.markTranslated(
-                    computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
-                  );
-                } catch {
-                  // Non-fatal if background stability probe skipped on manual trigger
-                }
-              }
+        // If no readable text on first pass, wait briefly once on Auto-Watch in case of a 1-frame subtitle swap
+        if (!hasReadableDialogueText(activeSnap.extracted)) {
+          if (isFromAutoWatch && previousCurrent && activeSnap.supportsMultiPass) {
+            await delay(85);
+            activeSnap = await this.readSingleOcrSnapshot(false);
+          }
+          if (!hasReadableDialogueText(activeSnap.extracted)) {
+            if (activeSnap.previewDataUrl) {
+              this.lastCaptureDataUrl = activeSnap.previewDataUrl;
             }
-          } catch {
-            // Seamlessly fall back to DXGI ElectronScreenCapture + extractStructured if GDI handle is unavailable
-            ocrData = null;
+            this.clearActiveDialogue();
+            return null;
           }
         }
 
-        if (!ocrData) {
-          const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion);
-          this.lastCaptureDataUrl = frame.dataUrl;
-          const grid = computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height);
-          this.stability.markTranslated(grid);
+        // Complete-Text Confirmation Loop: wait until typewriter / fade-in reveals the ENTIRE text
+        // before translating and triggering voice narration!
+        let currCompSig = buildCompletenessSignature(activeSnap.extracted);
+        if (activeSnap.supportsMultiPass) {
+          const initialDedupSig = `${this.settings.arabicStyle}:${normalizeForDedup(
+            `${activeSnap.extracted.speakerHint ?? ''}|${activeSnap.extracted.bodyText}|${activeSnap.extracted.choicesHint.join('|')}`
+          )}`;
+          const alreadySettledSameLine =
+            isFromAutoWatch &&
+            previousCurrent !== null &&
+            initialDedupSig.length > 4 &&
+            initialDedupSig === this.lastDedupSignature;
 
-          ocrData = this.localOcr.extractStructured
-            ? await this.localOcr.extractStructured(
-                frame.pngBase64,
-                this.settings.sourceLanguage
-              )
-            : await this.localOcr.extractText(
-                frame.pngBase64,
-                this.settings.sourceLanguage
-              );
+          if (!alreadySettledSameLine) {
+            const maxChecks = isFromAutoWatch ? 5 : 2;
+            for (let check = 0; check < maxChecks; check++) {
+              await delay(160);
+              const nextSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
+              if (!hasReadableDialogueText(nextSnap.extracted)) {
+                this.clearActiveDialogue();
+                return null;
+              }
+              const nextCompSig = buildCompletenessSignature(nextSnap.extracted);
+              activeSnap = nextSnap;
+              if (nextCompSig === currCompSig) {
+                break;
+              }
+              currCompSig = nextCompSig;
+            }
+          }
         }
 
-        const { speakerHint, bodyText, choicesHint } = extractCleanGameDialogue(
-          ocrData,
-          this.settings.sourceLanguage
-        );
-
-        if (!bodyText.trim() && choicesHint.length === 0) {
-          this.overlayState = previousCurrent
-            ? { status: 'ready', current: previousCurrent }
-            : { status: 'idle', current: null };
-          this.notify();
-          return null;
+        if (activeSnap.previewDataUrl) {
+          this.lastCaptureDataUrl = activeSnap.previewDataUrl;
         }
 
+        // Stamp stability detector with the settled final frame so partial typewriter frames never re-trigger
+        if (this.localOcr.extractFromScreenRegion && activeSnap.supportsMultiPass) {
+          try {
+            const bmp = await this.screenCapture.captureBitmapOnly(this.settings.captureRegion);
+            this.stability.markTranslated(
+              computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
+            );
+          } catch {
+            // Non-fatal if background stability probe skipped
+          }
+        }
+
+        const { speakerHint, bodyText, choicesHint } = activeSnap.extracted;
         const dedupSig = `${this.settings.arabicStyle}:${normalizeForDedup(
           `${speakerHint ?? ''}|${bodyText}|${choicesHint.join('|')}`
         )}`;
 
-        // During Auto-Watch over moving 3D scenes, if the subtitle text itself hasn't changed, keep steady!
+        // During Auto-Watch over moving 3D scenes, if the complete subtitle text hasn't changed, keep steady!
         if (
           isFromAutoWatch &&
           previousCurrent &&
@@ -527,7 +648,8 @@ export class TranslationService {
           return previousCurrent;
         }
 
-        const lookupKey = choicesHint.length > 0 ? `${bodyText}\n${choicesHint.join('\n')}` : bodyText;
+        const lookupKey =
+          choicesHint.length > 0 ? `${bodyText}\n${choicesHint.join('\n')}` : bodyText;
         const cached = this.memory.lookupBySource(lookupKey, this.settings.arabicStyle);
         if (cached) {
           this.lastDedupSignature = dedupSig;
@@ -542,6 +664,12 @@ export class TranslationService {
           }
           return cachedClean;
         }
+
+        this.overlayState = {
+          status: 'translating',
+          current: previousCurrent
+        };
+        this.notify();
 
         const userPrompt = buildTextUserPrompt(bodyText, speakerHint, choicesHint);
         payload = await provider.translateFromText(
@@ -559,10 +687,7 @@ export class TranslationService {
       }
 
       if (!payload.hasDialogue || (!payload.arabic.trim() && payload.choices.length === 0)) {
-        this.overlayState = previousCurrent
-          ? { status: 'ready', current: previousCurrent }
-          : { status: 'idle', current: null };
-        this.notify();
+        this.clearActiveDialogue();
         return null;
       }
 

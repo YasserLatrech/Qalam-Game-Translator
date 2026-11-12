@@ -167,4 +167,155 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(parsed.bodyText).toBe('Keep your silver blade drawn!');
     expect(parsed.choicesHint).toEqual(['Draw silver sword', 'Drink swallow potion']);
   });
+
+  it('waits until typewriter OCR reveals the complete sentence before translating and speaking, and clears + silences when no text remains', async () => {
+    const mocks = createMocks({
+      activeProvider: 'quick_free',
+      captureRegion: {
+        displayId: 1,
+        x: 100,
+        y: 500,
+        width: 900,
+        height: 400,
+        scaleFactor: 1
+      }
+    });
+
+    // Simulate progressive typewriter reveal followed by empty gameplay frame
+    const frames = [
+      'Hold [RB] to',
+      'Hold [RB] to parry',
+      'Hold [RB] to parry incoming strikes!',
+      'Hold [RB] to parry incoming strikes!',
+      '',
+      ''
+    ];
+    let readIdx = 0;
+
+    const multiPassOcr: LocalOcrPort = {
+      extractText: vi.fn(async () => frames[readIdx] ?? ''),
+      extractFromScreenRegion: vi.fn(async () => {
+        const text = frames[Math.min(readIdx, frames.length - 1)];
+        readIdx += 1;
+        return {
+          text,
+          bitmapWidth: 900,
+          bitmapHeight: 400,
+          lines: text
+            ? [
+                { text: 'VESEMIR', x: 20, y: 12, w: 120, h: 24 },
+                { text, x: 20, y: 48, w: 600, h: 28 }
+              ]
+            : []
+        };
+      })
+    };
+
+    const translateSpy = vi.fn(async (userPrompt: string) => ({
+      hasDialogue: true,
+      kind: 'dialogue' as const,
+      speaker: 'فيسيمير',
+      speakerOriginal: 'VESEMIR',
+      arabic: 'اضغط [RB] لصدّ الضربات القادمة!',
+      choices: [],
+      original: userPrompt
+    }));
+    const spyProvider: AiTranslatorPort = {
+      ...mocks.quickFreeMock,
+      translateFromText: translateSpy
+    };
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      multiPassOcr,
+      [spyProvider]
+    );
+    await service.initialize();
+
+    const publishedSpy = vi.fn();
+    const clearedSpy = vi.fn();
+    service.onDialoguePublished(publishedSpy);
+    service.onDialogueCleared(clearedSpy);
+
+    const res = await service.translateCurrentScreen(true);
+    expect(res).not.toBeNull();
+    // AI must be called ONCE with the COMPLETE sentence AND speaker nameplate from top of custom region!
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(translateSpy.mock.calls[0][0]).toContain('Speaker: VESEMIR');
+    expect(translateSpy.mock.calls[0][0]).toContain('Hold [RB] to parry incoming strikes!');
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+
+    // Now dialogue disappears on screen (next reads return '') -> must clear translation & silence voice!
+    const emptyRes = await service.translateCurrentScreen(true);
+    expect(emptyRes).toBeNull();
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+    expect(clearedSpy).toHaveBeenCalled();
+    expect(service.getSnapshot().overlayState).toEqual({ status: 'idle', current: null });
+  });
+
+  it('ignores HUD noise, stroke hallucinations (II / ||), and AI hasDialogue:false without translating or speaking', async () => {
+    const mocks = createMocks({ activeProvider: 'quick_free' });
+    const noisyInputs = [
+      'II\n60 FPS\nHP 100/100\n...\n|||',
+      'Audio Settings'
+    ];
+    let idx = 0;
+
+    const noiseOcr: LocalOcrPort = {
+      extractText: vi.fn(async () => ''),
+      extractStructured: vi.fn(async () => {
+        const txt = noisyInputs[Math.min(idx, noisyInputs.length - 1)];
+        return {
+          text: txt,
+          bitmapWidth: 400,
+          bitmapHeight: 120,
+          lines: txt.split('\n').map((t, i) => ({ text: t, x: 10, y: 10 + i * 20, w: 120, h: 16 }))
+        };
+      })
+    };
+
+    const aiSpy = vi.fn(async () => ({
+      hasDialogue: false,
+      kind: 'system' as const,
+      speaker: null,
+      speakerOriginal: null,
+      arabic: '',
+      choices: [],
+      original: ''
+    }));
+    const silentAiProvider: AiTranslatorPort = {
+      ...mocks.quickFreeMock,
+      translateFromText: aiSpy
+    };
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      noiseOcr,
+      [silentAiProvider]
+    );
+    await service.initialize();
+
+    const publishedSpy = vi.fn();
+    const clearedSpy = vi.fn();
+    service.onDialoguePublished(publishedSpy);
+    service.onDialogueCleared(clearedSpy);
+
+    // Frame 1: pure HUD noise -> never even reaches AI!
+    const resNoise = await service.translateCurrentScreen(false);
+    expect(resNoise).toBeNull();
+    expect(aiSpy).not.toHaveBeenCalled();
+    expect(publishedSpy).not.toHaveBeenCalled();
+    expect(service.getSnapshot().overlayState).toEqual({ status: 'idle', current: null });
+
+    // Frame 2: non-dialogue menu label where AI returns hasDialogue:false -> no translation, no voice!
+    idx = 1;
+    const resNonDialogue = await service.translateCurrentScreen(false);
+    expect(resNonDialogue).toBeNull();
+    expect(publishedSpy).not.toHaveBeenCalled();
+    expect(clearedSpy).toHaveBeenCalledTimes(2);
+    expect(service.getSnapshot().overlayState).toEqual({ status: 'idle', current: null });
+  });
 });

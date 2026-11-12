@@ -9,16 +9,26 @@ interface SubtitleRendererCardProps {
   appearance: OverlayAppearance;
   overlayState: OverlayTranslationState;
   isPreviewStage?: boolean;
+  hideWhenEmpty?: boolean;
 }
 
 export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
   appearance,
   overlayState,
-  isPreviewStage = false
+  isPreviewStage = false,
+  hideWhenEmpty = false
 }) => {
   const current: DialogueTranslation | null = overlayState.current;
+  const hasVisibleDialogue = Boolean(
+    current && (current.arabicRaw.trim().length > 0 || current.choices.length > 0)
+  );
   const isBusy =
     overlayState.status === 'translating' || overlayState.status === 'stabilizing';
+
+  // When playing in-game with no text on screen, keep the overlay 100% invisible!
+  if (!isPreviewStage && hideWhenEmpty && !hasVisibleDialogue && overlayState.status !== 'error') {
+    return null;
+  }
 
   const containerStyle: React.CSSProperties = (() => {
     if (appearance.theme === 'pure_outline') {

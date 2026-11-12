@@ -94,6 +94,7 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
         <SubtitleRendererCard
           appearance={settings.appearance}
           overlayState={overlayState}
+          hideWhenEmpty={!isUnlocked}
         />
       </div>
     </div>

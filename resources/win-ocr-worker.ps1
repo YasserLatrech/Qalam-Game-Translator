@@ -139,6 +139,44 @@ $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where
 $jpegEncoderParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
 $jpegEncoderParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 58L)
 
+function Convert-BitmapToOcrBytes([System.Drawing.Bitmap]$srcBmp) {
+  $cw = $srcBmp.Width
+  $ch = $srcBmp.Height
+  $scale = 1.0
+  if ($ch -lt 95 -and $cw -lt 1050) {
+    $scale = 2.0
+  } elseif ($ch -lt 260 -and $cw -lt 1550) {
+    $scale = 1.5
+  }
+
+  $scaledW = [Math]::Max(20, [int][Math]::Round($cw * $scale))
+  $scaledH = [Math]::Max(20, [int][Math]::Round($ch * $scale))
+
+  # 16px edge-matched padding guarantees WinRT OCR never clips edge letters or top/bottom lines
+  $pad = 16
+  $outW = $scaledW + ($pad * 2)
+  $outH = $scaledH + ($pad * 2)
+
+  $sampleColor = $srcBmp.GetPixel(0, 0)
+  $fillColor = [System.Drawing.Color]::FromArgb(255, $sampleColor.R, $sampleColor.G, $sampleColor.B)
+
+  $ocrBmp = New-Object System.Drawing.Bitmap($outW, $outH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $gu = [System.Drawing.Graphics]::FromImage($ocrBmp)
+  $gu.Clear($fillColor)
+  $gu.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $gu.DrawImage($srcBmp, $pad, $pad, $scaledW, $scaledH)
+  $gu.Dispose()
+
+  $msOcr = New-Object System.IO.MemoryStream
+  $ocrBmp.Save($msOcr, [System.Drawing.Imaging.ImageFormat]::Bmp)
+  [byte[]]$bmpBytes = $msOcr.ToArray()
+  $msOcr.Dispose()
+  $ocrBmp.Dispose()
+
+  # Unary comma prevents PowerShell from unrolling a 1MB+ byte[] element-by-element across the pipeline!
+  return ,$bmpBytes
+}
+
 # Pre-warm default English/Latin OCR dictionary immediately so the first game line takes ~30ms
 try { $null = Get-OcrEngine 'auto' } catch {}
 try { [QalamNativePerf]::TrimMemory() } catch {}
@@ -182,25 +220,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $msThumb.Dispose()
       }
 
-      $ocrBmp = $bmp
-      $ownsOcrBmp = $false
-      if ($ch -lt 160 -and $cw -lt 1360) {
-        $upW = [Math]::Min(1600, [int][Math]::Round($cw * 1.5))
-        $upH = [Math]::Max(30, [int][Math]::Round($ch * 1.5))
-        $ocrBmp = New-Object System.Drawing.Bitmap($upW, $upH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-        $gu = [System.Drawing.Graphics]::FromImage($ocrBmp)
-        $gu.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $gu.DrawImage($bmp, 0, 0, $upW, $upH)
-        $gu.Dispose()
-        $ownsOcrBmp = $true
-      }
-
-      # Uncompressed Bmp in RAM avoids 15ms PNG deflate overhead
-      $msOcr = New-Object System.IO.MemoryStream
-      $ocrBmp.Save($msOcr, [System.Drawing.Imaging.ImageFormat]::Bmp)
-      $bmpBytes = $msOcr.ToArray()
-      $msOcr.Dispose()
-      if ($ownsOcrBmp) { $ocrBmp.Dispose() }
+      $bmpBytes = Convert-BitmapToOcrBytes $bmp
       $bmp.Dispose()
 
       $ocrOut = Invoke-WinRtOcrFromBytes $bmpBytes ([string]$req.lang)
@@ -254,9 +274,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       continue
     }
 
-    $bytes = [Convert]::FromBase64String([string]$req.base64)
-    $ocrOut = Invoke-WinRtOcrFromBytes $bytes ([string]$req.lang)
-    $bytes = $null
+    $inBytes = [Convert]::FromBase64String([string]$req.base64)
+    $msIn = New-Object System.IO.MemoryStream(, $inBytes)
+    $inBmp = [System.Drawing.Bitmap]::FromStream($msIn)
+    $paddedBytes = Convert-BitmapToOcrBytes $inBmp
+    $inBmp.Dispose()
+    $msIn.Dispose()
+    $inBytes = $null
+
+    $ocrOut = Invoke-WinRtOcrFromBytes $paddedBytes ([string]$req.lang)
+    $paddedBytes = $null
 
     $resp = @{
       id = $req.id

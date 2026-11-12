@@ -127,8 +127,8 @@ export class FrameStabilityDetector {
 
   constructor(options: FrameStabilityOptions = {}) {
     this.changeThreshold = options.changeThreshold ?? 3.2;
-    this.settleThreshold = options.settleThreshold ?? 1.5;
-    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 3;
+    this.settleThreshold = options.settleThreshold ?? 1.2;
+    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 4;
   }
 
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {
@@ -140,7 +140,7 @@ export class FrameStabilityDetector {
 
     const deltaPrev = Math.max(
       meanGridDelta(currentGrid, this.previousGrid),
-      topCellsMeanDelta(currentGrid, this.previousGrid, 8) * 0.35
+      topCellsMeanDelta(currentGrid, this.previousGrid, 8) * 0.45
     );
     this.previousGrid = currentGrid;
 
