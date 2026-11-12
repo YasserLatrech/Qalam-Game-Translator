@@ -80,24 +80,52 @@ const ARABIC_VOICES: Array<{
   label: string;
 }> = [
   {
-    id: 'ar-SA-ZariyahNeural',
-    label: 'زارية — صوت نسائي ناعم ودافئ (مُوصى به)'
+    id: 'ar-AE-FatimaNeural',
+    label: 'فاطمة ستوديو HD — صوت نسائي فائق النعومة والصفاء (مُوصى به)'
+  },
+  {
+    id: 'ar-LB-LaylaNeural',
+    label: 'ليلى روائي HD — صوت تمثيلي عذب ودافئ جداً (للقصص)'
+  },
+  {
+    id: 'ar-DZ-AminaNeural',
+    label: 'أمينة HD — صوت نسائي مغاربي طبيعي وسلس جداً'
   },
   {
     id: 'ar-MA-MounaNeural',
-    label: 'مُنى — صوت نسائي مغربي رقيق وواضح'
+    label: 'مُنى HD — صوت نسائي مغربي رقيق وواضح'
+  },
+  {
+    id: 'ar-KW-NouraNeural',
+    label: 'نورة ستوديو — نبرة عربية هادئة وانسيابية'
+  },
+  {
+    id: 'ar-LY-ImanNeural',
+    label: 'إيمان — صوت أنثوي دافئ ومريح للأذن'
+  },
+  {
+    id: 'ar-SA-ZariyahNeural',
+    label: 'زارية — صوت كلاسيكي دافئ (فصحى)'
   },
   {
     id: 'ar-EG-SalmaNeural',
     label: 'سلمى — نبرة سينمائية هادئة'
   },
   {
-    id: 'ar-LB-LaylaNeural',
-    label: 'ليلى — صوت روائي عذب (شامي)'
+    id: 'ar-TN-ReemNeural',
+    label: 'ريم — نبرة مغاربية ناعمة ولطيفة'
   },
   {
-    id: 'ar-AE-FatimaNeural',
-    label: 'فاطمة — نبرة صافية وواضحة'
+    id: 'en-US-EmmaMultilingualNeural',
+    label: 'إيما Multilingual HD — قراءة مزدوجة ناعمة (عربي + إنجليزي)'
+  },
+  {
+    id: 'openai-coral',
+    label: 'OpenAI Coral HD — أداء صوتي سينمائي (GPT Audio)'
+  },
+  {
+    id: 'openai-nova',
+    label: 'OpenAI Nova HD — صوت أنثوي حيوي ناعم (GPT Audio)'
   }
 ];
 
@@ -108,10 +136,22 @@ const PROVIDER_CARDS: Array<{
   desc: string;
 }> = [
   {
-    id: 'quick_free',
-    title: 'تلقائي مجاني (بدون مفتاح)',
-    badge: 'يعمل فوراً',
-    desc: 'يقرأ شاشة اللعبة مباشرة ويترجم فوراً بدون أي تسجيل أو مفاتيح.'
+    id: 'open_gpt',
+    title: 'GPT الذكي المفتوح (Open Keys)',
+    badge: 'طبيعي 100%',
+    desc: 'تعريب ألعاب سينمائي سلس 100% عبر GPT-5.4 mini / GPT-4.1 mini بمفاتيحك المفتوحة تلقائياً.'
+  },
+  {
+    id: 'openai',
+    title: 'OpenAI (GPT-4.1 mini)',
+    badge: 'Vision + GPT',
+    desc: 'قراءة بصرية وصياغة أدبية فائقة عبر مفتاح OpenAI المباشر.'
+  },
+  {
+    id: 'openrouter',
+    title: 'OpenRouter AI',
+    badge: 'GPT-5.4 / Claude',
+    desc: 'لتشغيل أحدث موديلات GPT-5.4 mini و Claude و Gemini بمفتاح موحّد.'
   },
   {
     id: 'gemini',
@@ -126,18 +166,6 @@ const PROVIDER_CARDS: Array<{
     desc: 'استجابة شبه لحظية أثناء اللعب السريع.'
   },
   {
-    id: 'openrouter',
-    title: 'OpenRouter AI',
-    badge: 'كل الموديلات',
-    desc: 'لتشغيل Gemini و Claude و GPT-4o بمفتاح واحد.'
-  },
-  {
-    id: 'openai',
-    title: 'OpenAI (GPT-4o mini)',
-    badge: 'Vision',
-    desc: 'دقة عالية في الحوارات الأدبية والخطوط المزخرفة.'
-  },
-  {
     id: 'deepseek',
     title: 'DeepSeek V3',
     badge: 'سياق أدبي',
@@ -148,12 +176,24 @@ const PROVIDER_CARDS: Array<{
     title: 'Ollama محلي (Offline)',
     badge: 'بدون إنترنت',
     desc: 'تشغيل محلي على جهازك عبر gemma3 أو qwen2.5vl.'
+  },
+  {
+    id: 'quick_free',
+    title: 'ترجمة فورية خفيفة',
+    badge: 'طوارئ',
+    desc: 'ترجمة سريعة خفيفة بدون ذكاء سياقي عند ضعف الاتصال.'
   }
 ];
 
 export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) => {
-  const { settings, isAutoWatching, overlayState, history, lastCaptureDataUrl } =
-    snapshot;
+  const {
+    settings,
+    isAutoWatching,
+    overlayState,
+    history,
+    lastCaptureDataUrl,
+    openGptStatus
+  } = snapshot;
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [advancedTab, setAdvancedTab] = useState<AdvancedModalTab>('providers');
@@ -176,20 +216,31 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Persistent HTML5 Audio playback listener for Feminine Arabic TTS
+  // Persistent HTML5 Audio playback listener for Ultra-Smooth Opus/MP3 Arabic Neural TTS
   useEffect(() => {
     const stopCurrentAudio = () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = '';
+      const prev = audioRef.current;
+      if (prev) {
         audioRef.current = null;
+        // Micro fade-out prevents speaker click when advancing game lines rapidly
+        if (!prev.paused && prev.volume > 0.05) {
+          prev.volume = Math.max(0, prev.volume * 0.25);
+          setTimeout(() => {
+            prev.pause();
+            prev.src = '';
+          }, 30);
+        } else {
+          prev.pause();
+          prev.src = '';
+        }
       }
       setIsSpeaking(false);
     };
 
     const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
       stopCurrentAudio();
-      const audio = new Audio(`data:audio/mpeg;base64,${payload.audioBase64}`);
+      const mime = payload.mimeType ?? 'audio/mpeg';
+      const audio = new Audio(`data:${mime};base64,${payload.audioBase64}`);
       audio.volume = Math.max(0, Math.min(1, payload.volume));
       audioRef.current = audio;
       setIsSpeaking(true);
@@ -308,7 +359,9 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
       return;
     }
     setIsPreviewingVoice(true);
-    const sampleText = overlayState.current?.arabicRaw?.trim();
+    const sampleText =
+      overlayState.current?.arabicSpoken?.trim() ||
+      overlayState.current?.arabicRaw?.trim();
     const res = await window.qalamApi.previewVoice(sampleText || undefined);
     setIsPreviewingVoice(false);
     if (!res.success) {
@@ -1093,9 +1146,12 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
             <span>
               المحرّك النشط:{' '}
               <bdi dir="auto" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
-                {settings.activeProvider === 'gemini' && !settings.credentials.geminiApiKey.trim()
-                  ? 'تلقائي مجاني (مُفعّل)'
-                  : settings.activeProvider}
+                {settings.activeProvider === 'open_gpt'
+                  ? openGptStatus?.activeTierLabel ?? 'GPT الذكي المفتوح'
+                  : settings.activeProvider === 'gemini' &&
+                      !settings.credentials.geminiApiKey.trim()
+                    ? openGptStatus?.activeTierLabel ?? 'GPT الذكي المفتوح'
+                    : settings.activeProvider}
               </bdi>
             </span>
 
@@ -1362,6 +1418,94 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
                         gap: '12px'
                       }}
                     >
+                      {settings.activeProvider === 'open_gpt' && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <div
+                            style={{
+                              padding: '10px 14px',
+                              borderRadius: '8px',
+                              background: 'rgba(52, 211, 153, 0.08)',
+                              border: '1px solid rgba(52, 211, 153, 0.25)',
+                              fontSize: '13.5px',
+                              color: 'var(--text-primary)',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: '8px'
+                            }}
+                          >
+                            <span>
+                              الحالة الحالية:{' '}
+                              <strong style={{ color: '#6EE7B7' }}>
+                                {openGptStatus?.activeTierLabel ?? 'Open GPT نشط تلقائياً'}
+                              </strong>
+                            </span>
+                            <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                              يكتشف مفاتيحك المفتوحة تلقائياً أو يعمل بدون إعداد
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '13px', marginBottom: '5px', color: 'var(--text-secondary)' }}>
+                                موديل GPT المفضّل (عبر OpenRouter):
+                              </label>
+                              <input
+                                type="text"
+                                className="ag-input mono-ltr"
+                                value={settings.credentials.openrouterModel}
+                                onChange={(e) =>
+                                  void patchSettings({
+                                    credentials: {
+                                      ...settings.credentials,
+                                      openrouterModel: e.target.value
+                                    }
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '13px', marginBottom: '5px', color: 'var(--text-secondary)' }}>
+                                مفتاح إضافي اختياري (إن رغبت):
+                              </label>
+                              <input
+                                type="password"
+                                className="ag-input mono-ltr"
+                                placeholder={
+                                  openGptStatus?.hasOpenRouterKey || openGptStatus?.hasOpenAiKey
+                                    ? 'مكتشف تلقائياً من النظام ✓'
+                                    : 'sk-or-v1-... أو sk-... (اختياري)'
+                                }
+                                value={
+                                  settings.credentials.openrouterApiKey ||
+                                  settings.credentials.openaiApiKey
+                                }
+                                onChange={(e) => {
+                                  const val = e.target.value.trim();
+                                  if (val.startsWith('sk-or-')) {
+                                    void patchSettings({
+                                      credentials: {
+                                        ...settings.credentials,
+                                        openrouterApiKey: e.target.value
+                                      }
+                                    });
+                                  } else {
+                                    void patchSettings({
+                                      credentials: {
+                                        ...settings.credentials,
+                                        openaiApiKey: e.target.value,
+                                        openrouterApiKey: val ? settings.credentials.openrouterApiKey : ''
+                                      }
+                                    });
+                                  }
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {settings.activeProvider === 'gemini' && (
                         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
                           <div>

@@ -5,6 +5,7 @@ import type {
   AiProviderId,
   AppSettings,
   DialogueTranslation,
+  OpenGptStatusInfo,
   OverlayTranslationState,
   RuntimeSnapshot,
   SampleSceneInput,
@@ -218,7 +219,8 @@ export class TranslationService {
     private readonly configStore: ConfigStorePort,
     private readonly screenCapture: ScreenCapturePort,
     private readonly localOcr: LocalOcrPort,
-    providers: AiTranslatorPort[]
+    providers: AiTranslatorPort[],
+    private readonly openGptStatusResolver?: (settings: AppSettings) => OpenGptStatusInfo
   ) {
     for (const p of providers) {
       this.providerMap.set(p.id, p);
@@ -227,26 +229,6 @@ export class TranslationService {
 
   public async initialize(): Promise<void> {
     this.settings = await this.configStore.load();
-    this.hydrateEnvKeysIfBlank();
-  }
-
-  private hydrateEnvKeysIfBlank(): void {
-    const creds = this.settings.credentials;
-    if (!creds.geminiApiKey && process.env.GEMINI_API_KEY) {
-      creds.geminiApiKey = process.env.GEMINI_API_KEY;
-    }
-    if (!creds.groqApiKey && process.env.GROQ_API_KEY) {
-      creds.groqApiKey = process.env.GROQ_API_KEY;
-    }
-    if (!creds.openrouterApiKey && process.env.OPENROUTER_API_KEY) {
-      creds.openrouterApiKey = process.env.OPENROUTER_API_KEY;
-    }
-    if (!creds.openaiApiKey && process.env.OPENAI_API_KEY) {
-      creds.openaiApiKey = process.env.OPENAI_API_KEY;
-    }
-    if (!creds.deepseekApiKey && process.env.DEEPSEEK_API_KEY) {
-      creds.deepseekApiKey = process.env.DEEPSEEK_API_KEY;
-    }
   }
 
   public subscribe(listener: SnapshotListener): () => void {
@@ -276,7 +258,10 @@ export class TranslationService {
       isAutoWatching: this.isAutoWatching,
       overlayState: structuredClone(this.overlayState),
       history: structuredClone(this.history),
-      lastCaptureDataUrl: this.lastCaptureDataUrl
+      lastCaptureDataUrl: this.lastCaptureDataUrl,
+      openGptStatus: this.openGptStatusResolver
+        ? this.openGptStatusResolver(this.settings)
+        : undefined
     };
   }
 
@@ -367,6 +352,10 @@ export class TranslationService {
     }
 
     if (this.settings.autoFallbackToFree) {
+      const openGpt = this.providerMap.get('open_gpt');
+      if (openGpt && openGpt.isConfigured(this.settings)) {
+        return openGpt;
+      }
       const quickFree = this.providerMap.get('quick_free');
       if (quickFree) {
         return quickFree;
@@ -376,7 +365,7 @@ export class TranslationService {
     throw new AppError(
       `Missing API credentials for provider: ${this.settings.activeProvider}`,
       'MISSING_API_KEY',
-      'يرجى إدخال مفتاح API للمزوّد المختار أو تفعيل الوضع السريع المجاني من الإعدادات'
+      'يرجى إدخال مفتاح API للمزوّد المختار أو التبديل إلى محرّك GPT الذكي المفتوح'
     );
   }
 
@@ -690,6 +679,9 @@ export class TranslationService {
     previewDataUrl?: string
   ): DialogueTranslation {
     const cleanArabic = normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabic));
+    const cleanSpoken = payload.arabicSpoken?.trim()
+      ? normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabicSpoken))
+      : undefined;
     const maxChars = this.settings.appearance.balanceLines
       ? this.settings.appearance.maxCharsPerLine
       : 500;
@@ -715,6 +707,7 @@ export class TranslationService {
           ? payload.speakerOriginal
           : null,
       arabicRaw: cleanArabic,
+      arabicSpoken: cleanSpoken || undefined,
       arabicFormatted: formatArabicSubtitle(cleanArabic),
       arabicLines: balanceArabicSubtitleLines(cleanArabic, maxChars),
       choices: formattedChoices,

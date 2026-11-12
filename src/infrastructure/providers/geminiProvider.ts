@@ -2,6 +2,7 @@ import { AppError, type AiTranslatorPort } from '../../application/ports';
 import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AppSettings } from '../../shared/types';
+import { resolveRuntimeOpenKeys } from './openKeysResolver';
 
 interface GeminiCandidateResponse {
   candidates?: Array<{
@@ -23,7 +24,7 @@ export class GeminiProvider implements AiTranslatorPort {
   }
 
   public isConfigured(settings: AppSettings): boolean {
-    return settings.credentials.geminiApiKey.trim().length > 0;
+    return resolveRuntimeOpenKeys(settings).geminiKey.length > 0;
   }
 
   public async translateFromVision(
@@ -31,7 +32,7 @@ export class GeminiProvider implements AiTranslatorPort {
     systemPrompt: string,
     settings: AppSettings
   ): Promise<AiStructuredPayload> {
-    const apiKey = settings.credentials.geminiApiKey.trim();
+    const apiKey = resolveRuntimeOpenKeys(settings).geminiKey;
     const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
 
     const body = {
@@ -68,7 +69,7 @@ export class GeminiProvider implements AiTranslatorPort {
     systemPrompt: string,
     settings: AppSettings
   ): Promise<AiStructuredPayload> {
-    const apiKey = settings.credentials.geminiApiKey.trim();
+    const apiKey = resolveRuntimeOpenKeys(settings).geminiKey;
     const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
 
     const body = {

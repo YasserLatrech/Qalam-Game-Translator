@@ -176,8 +176,13 @@ function balanceSingleParagraph(plain: string, maxCharsPerLine: number): string[
  * handling markdown code fences or falling back cleanly to plain Arabic text.
  */
 export function parseAiStructuredResponse(rawText: string): AiStructuredPayload {
-  const trimmed = rawText.trim();
-  if (!trimmed) {
+  // Strip reasoning <think> / <thinking> blocks emitted by reasoning models before extracting JSON
+  const withoutThinking = rawText
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+    .replace(/<think(?:ing)?>[\s\S]*$/gi, '')
+    .trim();
+
+  if (!withoutThinking) {
     return {
       hasDialogue: false,
       kind: 'dialogue',
@@ -190,8 +195,8 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
   }
 
   // Strip ```json ... ``` fences if present
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  const fenceMatch = withoutThinking.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : withoutThinking;
 
   // Locate outermost JSON object braces
   const firstBrace = candidate.indexOf('{');
@@ -210,7 +215,7 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
   }
 
   // Plain text fallback
-  const cleanedPlain = cleanMarkdownAndQuotes(trimmed);
+  const cleanedPlain = cleanMarkdownAndQuotes(withoutThinking);
   return {
     hasDialogue: cleanedPlain.length > 0,
     kind: 'dialogue',

@@ -7,6 +7,20 @@ const WSS_BASE_URL =
   'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1';
 const SEC_MS_GEC_VERSION = '2-143.0.3650.96';
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
+const AUDIO_DELIM = Buffer.from('Path:audio\r\n', 'utf8');
+const IDLE_SOCKET_TTL_MS = 45_000;
+
+export interface SynthesizedSpeechResult {
+  audioBase64: string;
+  mimeType: 'audio/webm' | 'audio/mpeg';
+}
+
+interface PendingTurn {
+  chunks: Buffer[];
+  timer: NodeJS.Timeout;
+  resolve: (audio: Buffer) => void;
+  reject: (err: Error) => void;
+}
 
 const SWAP_FIRST = {
   swappedWord: 0xef0569fb,
@@ -104,18 +118,25 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function extractRequestIdFromHeader(headerText: string): string | null {
+  const match = headerText.match(/X-RequestId:\s*([A-Fa-f0-9]+)/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
 /**
  * Cleans translated game text for natural feminine Arabic narration:
- * strips BiDi isolate characters and controller key tags like [RB] or [E].
+ * strips BiDi isolate characters and controller key tags like [RB] or [E],
+ * softens abrupt em-dashes into natural breathing commas, and preserves Arabic tashkeel.
  */
 export function prepareArabicSpeechText(
-  arabicRaw: string,
+  arabicText: string,
   choices: TranslatedChoice[] = [],
   readChoices = false
 ): string {
-  let clean = arabicRaw
-    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F]/g, '')
+  let clean = arabicText
+    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F\u0670]/g, '')
     .replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, ' ')
+    .replace(/\s*(?:—|--)\s*/g, '، ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
@@ -139,39 +160,85 @@ export function prepareArabicSpeechText(
 
 export class ArabicNeuralTts {
   private clockOffsetMs = 0;
-  private readonly audioCache = new Map<string, string>();
+  private warmSocket: WebSocket | null = null;
+  private connectingPromise: Promise<WebSocket> | null = null;
+  private idleCloseTimer: NodeJS.Timeout | null = null;
+  private readonly pendingTurns = new Map<string, PendingTurn>();
+  private readonly audioCache = new Map<string, SynthesizedSpeechResult>();
 
-  private putCache(key: string, b64: string): void {
-    if (this.audioCache.size >= 10) {
+  private putCache(key: string, value: SynthesizedSpeechResult): void {
+    if (this.audioCache.size >= 14) {
       const oldest = this.audioCache.keys().next().value;
       if (oldest !== undefined) {
         this.audioCache.delete(oldest);
       }
     }
-    this.audioCache.set(key, b64);
+    this.audioCache.set(key, value);
   }
 
-  private synthesizeEdgeNeuralOnce(
-    text: string,
-    voiceId: ArabicVoiceId,
-    rateMultiplier: number,
-    allowClockRetry: boolean
-  ): Promise<Buffer> {
+  private refreshIdleTimer(): void {
+    if (this.idleCloseTimer) {
+      clearTimeout(this.idleCloseTimer);
+      this.idleCloseTimer = null;
+    }
+    this.idleCloseTimer = setTimeout(() => {
+      if (this.pendingTurns.size === 0 && this.warmSocket) {
+        try {
+          this.warmSocket.close();
+        } catch {
+          // ignore close errors
+        }
+        this.warmSocket = null;
+      }
+    }, IDLE_SOCKET_TTL_MS);
+    this.idleCloseTimer.unref?.();
+  }
+
+  private failAllPendingTurns(reason: Error): void {
+    for (const [reqId, turn] of this.pendingTurns.entries()) {
+      clearTimeout(turn.timer);
+      this.pendingTurns.delete(reqId);
+      turn.reject(reason);
+    }
+  }
+
+  public prewarm(): void {
+    void this.ensureWarmSocket(true).catch(() => undefined);
+  }
+
+  public dispose(): void {
+    if (this.idleCloseTimer) {
+      clearTimeout(this.idleCloseTimer);
+      this.idleCloseTimer = null;
+    }
+    this.failAllPendingTurns(new Error('TTS engine disposed'));
+    if (this.warmSocket) {
+      try {
+        this.warmSocket.terminate();
+      } catch {
+        // ignore
+      }
+      this.warmSocket = null;
+    }
+  }
+
+  private ensureWarmSocket(allowClockRetry: boolean): Promise<WebSocket> {
+    if (this.warmSocket && this.warmSocket.readyState === WebSocket.OPEN) {
+      this.refreshIdleTimer();
+      return Promise.resolve(this.warmSocket);
+    }
+    if (this.connectingPromise) {
+      return this.connectingPromise;
+    }
+
     const connId = crypto.randomUUID().replace(/-/g, '');
-    const reqId = crypto.randomBytes(16).toString('hex');
     const secMsGec = generateSecMsGecV2(this.clockOffsetMs);
     const url = `${WSS_BASE_URL}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}&ConnectionId=${connId}`;
 
-    const localeMatch = voiceId.match(/^[a-z]{2}-[A-Z]{2}/);
-    const xmlLang = localeMatch ? localeMatch[0] : 'ar-SA';
-    const ratePct = Math.round((rateMultiplier - 1) * 100);
-    const rateStr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
-
-    return new Promise<Buffer>((resolve, reject) => {
-      let settled = false;
+    this.connectingPromise = new Promise<WebSocket>((resolve, reject) => {
+      let opened = false;
       let serverDateHeader: string | undefined;
       let rejectedStatus: number | undefined;
-      const audioChunks: Buffer[] = [];
 
       const ws = new WebSocket(url, {
         headers: {
@@ -179,16 +246,8 @@ export class ArabicNeuralTts {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
           Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold'
         },
-        handshakeTimeout: 6500
+        handshakeTimeout: 6000
       });
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          ws.terminate();
-          reject(new Error('Edge Neural TTS timed out'));
-        }
-      }, 9000);
 
       ws.once('unexpected-response', (req, res) => {
         rejectedStatus = res.statusCode;
@@ -198,34 +257,12 @@ export class ArabicNeuralTts {
         res.destroy();
       });
 
-      ws.on('open', () => {
-        const configFrame =
-          'Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n' +
-          JSON.stringify({
-            context: {
-              synthesis: {
-                audio: {
-                  metadataoptions: {
-                    sentenceBoundaryEnabled: 'false',
-                    wordBoundaryEnabled: 'false'
-                  },
-                  outputFormat: 'audio-24khz-48kbitrate-mono-mp3'
-                }
-              }
-            }
-          });
-        ws.send(configFrame);
-
-        const ssml =
-          `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${xmlLang}">` +
-          `<voice name="${voiceId}">` +
-          `<prosody pitch="+1Hz" rate="${rateStr}" volume="+0%">${escapeXml(text)}</prosody>` +
-          `</voice></speak>`;
-
-        const ssmlFrame =
-          `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n` +
-          ssml;
-        ws.send(ssmlFrame);
+      ws.once('open', () => {
+        opened = true;
+        this.connectingPromise = null;
+        this.warmSocket = ws;
+        this.refreshIdleTimer();
+        resolve(ws);
       });
 
       ws.on('message', (data: WebSocket.RawData, isBinary: boolean) => {
@@ -238,56 +275,200 @@ export class ArabicNeuralTts {
         if (!isBinary) {
           const msg = buf.toString('utf8');
           if (msg.includes('Path:turn.end')) {
-            clearTimeout(timer);
-            if (!settled) {
-              settled = true;
-              ws.close();
-              const combined = Buffer.concat(audioChunks);
+            const reqId = extractRequestIdFromHeader(msg);
+            const turn = reqId ? this.pendingTurns.get(reqId) : undefined;
+            if (turn && reqId) {
+              clearTimeout(turn.timer);
+              this.pendingTurns.delete(reqId);
+              this.refreshIdleTimer();
+              const combined = Buffer.concat(turn.chunks);
               if (combined.length > 0) {
-                resolve(combined);
+                turn.resolve(combined);
               } else {
-                reject(new Error('Empty neural audio stream'));
+                turn.reject(new Error('Empty neural Opus audio stream'));
               }
             }
           }
           return;
         }
 
-        const delim = Buffer.from('Path:audio\r\n', 'utf8');
-        const idx = buf.indexOf(delim);
+        const idx = buf.indexOf(AUDIO_DELIM);
         if (idx !== -1) {
-          audioChunks.push(buf.subarray(idx + delim.length));
+          const headerText = buf.subarray(0, idx).toString('latin1');
+          const reqId = extractRequestIdFromHeader(headerText);
+          const turn = reqId ? this.pendingTurns.get(reqId) : undefined;
+          if (turn) {
+            turn.chunks.push(buf.subarray(idx + AUDIO_DELIM.length));
+          }
         }
       });
 
       ws.on('error', (err) => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-        ws.terminate();
-
-        if (allowClockRetry && rejectedStatus === 403 && serverDateHeader) {
-          const parsedServer = Date.parse(serverDateHeader);
-          if (Number.isFinite(parsedServer)) {
-            this.clockOffsetMs = parsedServer - Date.now();
-            this.synthesizeEdgeNeuralOnce(text, voiceId, rateMultiplier, false).then(
-              resolve,
-              reject
-            );
-            return;
+        if (!opened) {
+          this.connectingPromise = null;
+          ws.terminate();
+          if (allowClockRetry && rejectedStatus === 403 && serverDateHeader) {
+            const parsedServer = Date.parse(serverDateHeader);
+            if (Number.isFinite(parsedServer)) {
+              this.clockOffsetMs = parsedServer - Date.now();
+              this.ensureWarmSocket(false).then(resolve, reject);
+              return;
+            }
           }
+          reject(err);
+          return;
         }
-        reject(err);
+
+        if (this.warmSocket === ws) {
+          this.warmSocket = null;
+        }
+        this.failAllPendingTurns(err instanceof Error ? err : new Error('WebSocket error'));
       });
 
       ws.on('close', () => {
-        clearTimeout(timer);
-        if (!settled) {
-          settled = true;
-          reject(new Error('Edge Neural WebSocket closed before completion'));
+        if (!opened) {
+          this.connectingPromise = null;
+          reject(new Error('Edge Neural WebSocket closed during handshake'));
+          return;
+        }
+        if (this.warmSocket === ws) {
+          this.warmSocket = null;
+        }
+        this.failAllPendingTurns(
+          new Error('Edge Neural WebSocket closed before synthesis turn completed')
+        );
+      });
+    });
+
+    return this.connectingPromise;
+  }
+
+  private async synthesizeEdgeOpusTurn(
+    text: string,
+    edgeVoiceName: string,
+    rateMultiplier: number
+  ): Promise<Buffer> {
+    const ws = await this.ensureWarmSocket(true);
+    const reqId = crypto.randomBytes(16).toString('hex');
+    const localeMatch = edgeVoiceName.match(/^[a-z]{2}-[A-Z]{2}/);
+    const xmlLang = localeMatch ? localeMatch[0] : 'ar-SA';
+    const clampedRate = Math.max(0.7, Math.min(1.5, rateMultiplier));
+    const ratePct = Math.round((clampedRate - 1) * 100);
+    const rateStr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
+
+    const configFrame =
+      'Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n' +
+      JSON.stringify({
+        context: {
+          synthesis: {
+            audio: {
+              metadataoptions: {
+                sentenceBoundaryEnabled: 'false',
+                wordBoundaryEnabled: 'false'
+              },
+              outputFormat: 'webm-24khz-16bit-mono-opus'
+            }
+          }
+        }
+      });
+
+    // Pure, zero-vocoder-shift prosody (+0Hz pitch) for studio-grade natural voice smoothness
+    const ssml =
+      `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${xmlLang}">` +
+      `<voice name="${edgeVoiceName}">` +
+      `<prosody pitch="+0Hz" rate="${rateStr}">${escapeXml(text)}</prosody>` +
+      `</voice></speak>`;
+
+    const ssmlFrame =
+      `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n` +
+      ssml;
+
+    return new Promise<Buffer>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingTurns.delete(reqId);
+        if (this.warmSocket === ws) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          this.warmSocket = null;
+        }
+        reject(new Error('Edge Neural Opus turn timed out'));
+      }, 6500);
+
+      this.pendingTurns.set(reqId, {
+        chunks: [],
+        timer,
+        resolve,
+        reject
+      });
+
+      ws.send(configFrame);
+      ws.send(ssmlFrame, (sendErr) => {
+        if (sendErr) {
+          clearTimeout(timer);
+          this.pendingTurns.delete(reqId);
+          if (this.warmSocket === ws) {
+            this.warmSocket = null;
+          }
+          reject(sendErr);
         }
       });
     });
+  }
+
+  private async synthesizeEdgeOpusWithRetry(
+    text: string,
+    edgeVoiceName: string,
+    rateMultiplier: number
+  ): Promise<Buffer> {
+    try {
+      return await this.synthesizeEdgeOpusTurn(text, edgeVoiceName, rateMultiplier);
+    } catch {
+      // Stale socket recovery: drop warmSocket and retry immediately on a fresh connection
+      if (this.warmSocket) {
+        try {
+          this.warmSocket.terminate();
+        } catch {
+          // ignore
+        }
+        this.warmSocket = null;
+      }
+      return this.synthesizeEdgeOpusTurn(text, edgeVoiceName, rateMultiplier);
+    }
+  }
+
+  private async synthesizeOpenAiHdMp3(
+    text: string,
+    voice: 'coral' | 'nova',
+    rateMultiplier: number,
+    openAiApiKey: string
+  ): Promise<Buffer> {
+    const speed = Math.max(0.75, Math.min(1.4, rateMultiplier));
+    const response = await fetch('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${openAiApiKey}`
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini-tts',
+        voice,
+        input: text,
+        speed,
+        response_format: 'mp3',
+        instructions:
+          'Speak in a warm, silky-smooth, 100% natural feminine Arabic voice like an AAA narrative video game voice actress, with calm emotion, soft breathing at commas, and natural flow.'
+      }),
+      signal: AbortSignal.timeout(9500)
+    });
+
+    if (!response.ok) {
+      throw new Error(`OpenAI TTS HTTP ${response.status}`);
+    }
+
+    return Buffer.from(await response.arrayBuffer());
   }
 
   private async synthesizeGoogleFallbackMp3(text: string): Promise<Buffer> {
@@ -310,37 +491,86 @@ export class ArabicNeuralTts {
     return Buffer.concat(buffers);
   }
 
-  public async synthesizeBase64Mp3(
+  public async synthesizeSmoothAudio(
     rawSpeechText: string,
-    voiceSettings: VoiceSettings
-  ): Promise<string | null> {
+    voiceSettings: VoiceSettings,
+    openAiApiKey = ''
+  ): Promise<SynthesizedSpeechResult | null> {
     const cleaned = rawSpeechText.trim();
     if (!cleaned) return null;
 
-    const cacheKey = `${voiceSettings.voiceId}|${voiceSettings.rate.toFixed(2)}|${cleaned}`;
+    const voiceId: ArabicVoiceId = voiceSettings.voiceId;
+    const isOpenAiVoice = voiceId === 'openai-coral' || voiceId === 'openai-nova';
+    const hasOpenAiKey = Boolean(openAiApiKey.trim());
+    const cacheKey = `${voiceId}|${hasOpenAiKey ? 'oa' : 'ed'}|${voiceSettings.rate.toFixed(
+      2
+    )}|${cleaned}`;
+
     const cached = this.audioCache.get(cacheKey);
     if (cached) {
       return cached;
     }
 
-    let mp3Buffer: Buffer;
+    // Optional OpenAI GPT-4o-mini-tts HD voices when an OpenAI key is present,
+    // gracefully falling back to Next-Gen Vivienne Multilingual HD Opus otherwise.
+    if (isOpenAiVoice && hasOpenAiKey) {
+      try {
+        const oaVoice = voiceId === 'openai-coral' ? 'coral' : 'nova';
+        const mp3Buf = await this.synthesizeOpenAiHdMp3(
+          cleaned,
+          oaVoice,
+          voiceSettings.rate,
+          openAiApiKey.trim()
+        );
+        if (mp3Buf.length > 0) {
+          const result: SynthesizedSpeechResult = {
+            audioBase64: mp3Buf.toString('base64'),
+            mimeType: 'audio/mpeg'
+          };
+          this.putCache(cacheKey, result);
+          return result;
+        }
+      } catch {
+        // Fall through seamlessly to Vivienne Multilingual HD Opus
+      }
+    }
+
+    const edgeVoiceName = isOpenAiVoice ? 'ar-AE-FatimaNeural' : voiceId;
+
     try {
-      mp3Buffer = await this.synthesizeEdgeNeuralOnce(
+      const opusBuf = await this.synthesizeEdgeOpusWithRetry(
         cleaned,
-        voiceSettings.voiceId,
-        voiceSettings.rate,
-        true
+        edgeVoiceName,
+        voiceSettings.rate
       );
+      if (opusBuf.length > 0) {
+        const result: SynthesizedSpeechResult = {
+          audioBase64: opusBuf.toString('base64'),
+          mimeType: 'audio/webm'
+        };
+        this.putCache(cacheKey, result);
+        return result;
+      }
     } catch {
-      mp3Buffer = await this.synthesizeGoogleFallbackMp3(cleaned);
+      const fallbackMp3 = await this.synthesizeGoogleFallbackMp3(cleaned);
+      if (fallbackMp3.length > 0) {
+        const result: SynthesizedSpeechResult = {
+          audioBase64: fallbackMp3.toString('base64'),
+          mimeType: 'audio/mpeg'
+        };
+        this.putCache(cacheKey, result);
+        return result;
+      }
     }
 
-    if (mp3Buffer.length === 0) {
-      return null;
-    }
+    return null;
+  }
 
-    const base64 = mp3Buffer.toString('base64');
-    this.putCache(cacheKey, base64);
-    return base64;
+  public async synthesizeBase64Mp3(
+    rawSpeechText: string,
+    voiceSettings: VoiceSettings
+  ): Promise<string | null> {
+    const res = await this.synthesizeSmoothAudio(rawSpeechText, voiceSettings);
+    return res ? res.audioBase64 : null;
   }
 }

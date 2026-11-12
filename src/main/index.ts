@@ -7,6 +7,11 @@ import { ElectronScreenCapture } from '../infrastructure/capture/electronScreenC
 import { WindowsNativeOcr } from '../infrastructure/ocr/windowsNativeOcr';
 import { GeminiProvider } from '../infrastructure/providers/geminiProvider';
 import { createStandardOpenAiCompatProviders } from '../infrastructure/providers/openaiCompatProvider';
+import { OpenGptProvider } from '../infrastructure/providers/openGptProvider';
+import {
+  describeOpenGptStatus,
+  resolveRuntimeOpenKeys
+} from '../infrastructure/providers/openKeysResolver';
 import { QuickFreeProvider } from '../infrastructure/providers/quickFreeProvider';
 import { JsonConfigStore } from '../infrastructure/storage/jsonConfigStore';
 import {
@@ -104,14 +109,20 @@ async function speakArabicLine(
   if (!cleaned) return false;
 
   const seq = ++speechSeq;
-  const audioBase64 = await ttsEngine.synthesizeBase64Mp3(cleaned, settings.voice);
-  if (!audioBase64 || seq !== speechSeq) {
+  const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
+  const synthesized = await ttsEngine.synthesizeSmoothAudio(
+    cleaned,
+    settings.voice,
+    openAiKey
+  );
+  if (!synthesized || seq !== speechSeq) {
     return false;
   }
 
   const payload: VoiceAudioPayload = {
     id: utteranceId,
-    audioBase64,
+    audioBase64: synthesized.audioBase64,
+    mimeType: synthesized.mimeType,
     volume: settings.voice.volume
   };
   windowManager.sendToDeck('qalam:tts-speak', payload);
@@ -457,8 +468,8 @@ function wireIpcHandlers(): void {
         const settings = service.getSettings();
         const defaultSample =
           settings.arabicStyle === 'moroccan_darija'
-            ? 'مرحباً بيك فقلم! دابا غادي نقرا ليك حوارات اللعبة بصوت واضح ومرتاح.'
-            : 'أهلاً بك في قلم. سأقرأ لك حوارات اللعبة بصوت عربي واضح وهادئ أثناء اللعب.';
+            ? 'مَرْحَباً بِيكْ فْقَلَمْ، غادِي نَقْرا لِيكْ حِواراتْ اللّعْبَة بْصَوْتْ ناعِمْ وَطَبِيعِي.'
+            : 'أَهْلاً بِكَ فِي قَلَمْ، سَأَقْرَأُ لَكَ حِواراتِ اللُّعْبَةِ بِصَوْتٍ عَرَبِيٍّ ناعِمٍ وَطَبِيعِيٍّ أَثْناءَ اللَّعِب.';
         const textToSpeak = sampleText?.trim() || defaultSample;
         const played = await speakArabicLine(`preview-${Date.now()}`, textToSpeak, settings);
         return { success: true, data: played };
@@ -491,13 +502,21 @@ async function bootstrap(): Promise<void> {
     nativeOcr!.captureScreenRegionPng(x, y, w, h)
   );
 
+  const quickFree = new QuickFreeProvider();
   const providers = [
+    new OpenGptProvider({ fallbackProvider: quickFree }),
     new GeminiProvider(),
     ...createStandardOpenAiCompatProviders(),
-    new QuickFreeProvider()
+    quickFree
   ];
 
-  service = new TranslationService(configStore, screenCapture, nativeOcr, providers);
+  service = new TranslationService(
+    configStore,
+    screenCapture,
+    nativeOcr,
+    providers,
+    describeOpenGptStatus
+  );
   await service.initialize();
 
   windowManager = new WindowManager(
@@ -520,7 +539,7 @@ async function bootstrap(): Promise<void> {
   service.onDialoguePublished((translation, settings) => {
     if (!settings.voice.enabled) return;
     const speechText = prepareArabicSpeechText(
-      translation.arabicRaw,
+      translation.arabicSpoken || translation.arabicRaw,
       translation.choices,
       settings.voice.readChoices
     );
@@ -535,6 +554,12 @@ async function bootstrap(): Promise<void> {
   windowManager.createOrUpdateOverlayWindow(currentSettings);
   setupSystemTray(iconPath);
   registerGlobalHotkeys(currentSettings);
+
+  if (currentSettings.voice.enabled) {
+    setTimeout(() => {
+      ttsEngine?.prewarm();
+    }, 450);
+  }
 }
 
 app.on('second-instance', () => {
@@ -550,6 +575,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   systemTray?.destroy();
   systemTray = null;
+  ttsEngine?.dispose();
   nativeOcr?.dispose();
   windowManager?.destroyAll();
 });

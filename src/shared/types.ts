@@ -1,4 +1,5 @@
 export type AiProviderId =
+  | 'open_gpt'
   | 'gemini'
   | 'groq'
   | 'openrouter'
@@ -39,11 +40,18 @@ export type SubtitleTextColor =
 export type SourceOcrLanguage = 'auto' | 'en-US' | 'fr-FR';
 
 export type ArabicVoiceId =
-  | 'ar-SA-ZariyahNeural'
-  | 'ar-MA-MounaNeural'
-  | 'ar-EG-SalmaNeural'
+  | 'ar-AE-FatimaNeural'
   | 'ar-LB-LaylaNeural'
-  | 'ar-AE-FatimaNeural';
+  | 'ar-DZ-AminaNeural'
+  | 'ar-MA-MounaNeural'
+  | 'ar-KW-NouraNeural'
+  | 'ar-LY-ImanNeural'
+  | 'ar-SA-ZariyahNeural'
+  | 'ar-EG-SalmaNeural'
+  | 'ar-TN-ReemNeural'
+  | 'en-US-EmmaMultilingualNeural'
+  | 'openai-coral'
+  | 'openai-nova';
 
 export interface CaptureRegion {
   displayId: number;
@@ -82,6 +90,7 @@ export interface DialogueTranslation {
   speaker: string | null;
   speakerOriginal: string | null;
   arabicRaw: string;
+  arabicSpoken?: string;
   arabicFormatted: string;
   arabicLines: string[];
   choices: TranslatedChoice[];
@@ -170,17 +179,25 @@ export interface AppSettings {
   glossary: GlossaryEntry[];
 }
 
+export interface OpenGptStatusInfo {
+  activeTierLabel: string;
+  hasOpenAiKey: boolean;
+  hasOpenRouterKey: boolean;
+}
+
 export interface RuntimeSnapshot {
   settings: AppSettings;
   isAutoWatching: boolean;
   overlayState: OverlayTranslationState;
   history: DialogueTranslation[];
   lastCaptureDataUrl: string | null;
+  openGptStatus?: OpenGptStatusInfo;
 }
 
 export interface VoiceAudioPayload {
   id: string;
   audioBase64: string;
+  mimeType?: 'audio/webm' | 'audio/mpeg';
   volume: number;
 }
 

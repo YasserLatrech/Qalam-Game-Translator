@@ -2,6 +2,7 @@ import { AppError, type AiTranslatorPort } from '../../application/ports';
 import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AiProviderId, AppSettings } from '../../shared/types';
+import { resolveRuntimeOpenKeys } from './openKeysResolver';
 
 interface OpenAiChatResponse {
   choices?: Array<{
@@ -129,7 +130,8 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
     const body: Record<string, unknown> = {
       model,
       messages,
-      temperature: 0.25
+      temperature: 0.3,
+      max_tokens: 520
     };
 
     const response = await fetch(endpoint, {
@@ -159,7 +161,7 @@ export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
       id: 'groq',
       labelAr: 'Groq Cloud',
       getEndpoint: () => 'https://api.groq.com/openai/v1/chat/completions',
-      getApiKey: (s) => s.credentials.groqApiKey,
+      getApiKey: (s) => resolveRuntimeOpenKeys(s).groqKey,
       getModel: (s) =>
         s.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct',
       requiresKey: true
@@ -168,8 +170,8 @@ export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
       id: 'openrouter',
       labelAr: 'OpenRouter',
       getEndpoint: () => 'https://openrouter.ai/api/v1/chat/completions',
-      getApiKey: (s) => s.credentials.openrouterApiKey,
-      getModel: (s) => s.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash',
+      getApiKey: (s) => resolveRuntimeOpenKeys(s).openrouterKey,
+      getModel: (s) => s.credentials.openrouterModel.trim() || 'openai/gpt-5.4-mini',
       requiresKey: true,
       extraHeaders: {
         'HTTP-Referer': 'https://qalam-hud.local',
@@ -180,15 +182,15 @@ export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
       id: 'openai',
       labelAr: 'OpenAI',
       getEndpoint: () => 'https://api.openai.com/v1/chat/completions',
-      getApiKey: (s) => s.credentials.openaiApiKey,
-      getModel: (s) => s.credentials.openaiModel.trim() || 'gpt-4o-mini',
+      getApiKey: (s) => resolveRuntimeOpenKeys(s).openaiKey,
+      getModel: (s) => s.credentials.openaiModel.trim() || 'gpt-4.1-mini',
       requiresKey: true
     }),
     new OpenAiCompatProvider({
       id: 'deepseek',
       labelAr: 'DeepSeek',
       getEndpoint: () => 'https://api.deepseek.com/chat/completions',
-      getApiKey: (s) => s.credentials.deepseekApiKey,
+      getApiKey: (s) => resolveRuntimeOpenKeys(s).deepseekKey,
       getModel: (s) => s.credentials.deepseekModel.trim() || 'deepseek-chat',
       requiresKey: true
     }),

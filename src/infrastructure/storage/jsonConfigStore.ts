@@ -17,7 +17,25 @@ export class JsonConfigStore implements ConfigStorePort {
       const parsedJson: unknown = JSON.parse(raw);
       const validated = AppSettingsSchema.safeParse(parsedJson);
       if (validated.success) {
-        return validated.data;
+        const data = validated.data;
+        // Auto-upgrade untouched v1.0 legacy defaults to Open GPT & Next-Gen Smooth Voice
+        if (data.activeProvider === 'gemini' && !data.credentials.geminiApiKey.trim()) {
+          data.activeProvider = 'open_gpt';
+        }
+        if (data.credentials.openrouterModel === 'google/gemini-2.5-flash') {
+          data.credentials.openrouterModel = 'openai/gpt-5.4-mini';
+        }
+        if (data.credentials.openaiModel === 'gpt-4o-mini') {
+          data.credentials.openaiModel = 'gpt-4.1-mini';
+        }
+        if (
+          data.voice.voiceId === 'ar-SA-ZariyahNeural' &&
+          Math.abs(data.voice.rate - 1.04) < 0.005
+        ) {
+          data.voice.voiceId = 'ar-AE-FatimaNeural';
+          data.voice.rate = 1.0;
+        }
+        return data;
       }
       return structuredClone(DEFAULT_APP_SETTINGS);
     } catch {
