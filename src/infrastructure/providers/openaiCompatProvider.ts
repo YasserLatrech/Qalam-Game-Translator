@@ -1,0 +1,210 @@
+import { AppError, type AiTranslatorPort } from '../../application/ports';
+import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
+import type { AiStructuredPayload } from '../../shared/schemas';
+import type { AiProviderId, AppSettings } from '../../shared/types';
+
+interface OpenAiChatResponse {
+  choices?: Array<{
+    message?: {
+      content?: string;
+    };
+  }>;
+  error?: {
+    message?: string;
+  };
+}
+
+export interface OpenAiCompatEndpointConfig {
+  id: Extract<AiProviderId, 'groq' | 'openrouter' | 'openai' | 'deepseek' | 'ollama'>;
+  labelAr: string;
+  getEndpoint: (settings: AppSettings) => string;
+  getApiKey: (settings: AppSettings) => string;
+  getModel: (settings: AppSettings) => string;
+  requiresKey: boolean;
+  extraHeaders?: Record<string, string>;
+}
+
+const VISION_MODEL_PATTERNS = [
+  /llama-4/i,
+  /vision/i,
+  /gpt-4o/i,
+  /gpt-4\.1/i,
+  /gemini/i,
+  /claude-3/i,
+  /claude-.*4/i,
+  /vl/i,
+  /pixtral/i,
+  /gemma-?3/i,
+  /llava/i,
+  /minicpm/i
+];
+
+export function modelSupportsVision(
+  providerId: AiProviderId,
+  modelName: string
+): boolean {
+  if (providerId === 'deepseek') {
+    return false;
+  }
+  return VISION_MODEL_PATTERNS.some((rx) => rx.test(modelName));
+}
+
+export class OpenAiCompatProvider implements AiTranslatorPort {
+  public readonly id: AiProviderId;
+
+  constructor(private readonly cfg: OpenAiCompatEndpointConfig) {
+    this.id = cfg.id;
+  }
+
+  public supportsVision(settings: AppSettings): boolean {
+    const model = this.cfg.getModel(settings);
+    return modelSupportsVision(this.cfg.id, model);
+  }
+
+  public isConfigured(settings: AppSettings): boolean {
+    if (!this.cfg.requiresKey) {
+      return this.cfg.getEndpoint(settings).trim().length > 0;
+    }
+    return this.cfg.getApiKey(settings).trim().length > 0;
+  }
+
+  public async translateFromVision(
+    pngBase64: string,
+    systemPrompt: string,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload> {
+    const model = this.cfg.getModel(settings);
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'اقرأ حوار اللعبة الظاهر في الصورة وترجمه إلى العربية وفق التعليمات، وأعد JSON صالحاً فقط.'
+          },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:image/png;base64,${pngBase64}`
+            }
+          }
+        ]
+      }
+    ];
+
+    return this.sendChatCompletion(model, messages, settings);
+  }
+
+  public async translateFromText(
+    userPrompt: string,
+    systemPrompt: string,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload> {
+    const model = this.cfg.getModel(settings);
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt }
+    ];
+
+    return this.sendChatCompletion(model, messages, settings);
+  }
+
+  private async sendChatCompletion(
+    model: string,
+    messages: unknown[],
+    settings: AppSettings
+  ): Promise<AiStructuredPayload> {
+    const endpoint = this.cfg.getEndpoint(settings);
+    const apiKey = this.cfg.getApiKey(settings).trim();
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(this.cfg.extraHeaders ?? {})
+    };
+    if (apiKey) {
+      headers['Authorization'] = `Bearer ${apiKey}`;
+    }
+
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      temperature: 0.25
+    };
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000)
+    });
+
+    const data = (await response.json()) as OpenAiChatResponse;
+    if (!response.ok) {
+      throw new AppError(
+        data.error?.message ?? `${this.cfg.id} HTTP ${response.status}`,
+        'PROVIDER_HTTP_ERROR',
+        `خطأ من ${this.cfg.labelAr} (${response.status}): تحقق من المفتاح أو الموديل`
+      );
+    }
+
+    const content = data.choices?.[0]?.message?.content ?? '';
+    return parseAiStructuredResponse(content);
+  }
+}
+
+export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
+  return [
+    new OpenAiCompatProvider({
+      id: 'groq',
+      labelAr: 'Groq Cloud',
+      getEndpoint: () => 'https://api.groq.com/openai/v1/chat/completions',
+      getApiKey: (s) => s.credentials.groqApiKey,
+      getModel: (s) =>
+        s.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct',
+      requiresKey: true
+    }),
+    new OpenAiCompatProvider({
+      id: 'openrouter',
+      labelAr: 'OpenRouter',
+      getEndpoint: () => 'https://openrouter.ai/api/v1/chat/completions',
+      getApiKey: (s) => s.credentials.openrouterApiKey,
+      getModel: (s) => s.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash',
+      requiresKey: true,
+      extraHeaders: {
+        'HTTP-Referer': 'https://qalam-hud.local',
+        'X-Title': 'Qalam Game Translator'
+      }
+    }),
+    new OpenAiCompatProvider({
+      id: 'openai',
+      labelAr: 'OpenAI',
+      getEndpoint: () => 'https://api.openai.com/v1/chat/completions',
+      getApiKey: (s) => s.credentials.openaiApiKey,
+      getModel: (s) => s.credentials.openaiModel.trim() || 'gpt-4o-mini',
+      requiresKey: true
+    }),
+    new OpenAiCompatProvider({
+      id: 'deepseek',
+      labelAr: 'DeepSeek',
+      getEndpoint: () => 'https://api.deepseek.com/chat/completions',
+      getApiKey: (s) => s.credentials.deepseekApiKey,
+      getModel: (s) => s.credentials.deepseekModel.trim() || 'deepseek-chat',
+      requiresKey: true
+    }),
+    new OpenAiCompatProvider({
+      id: 'ollama',
+      labelAr: 'Ollama المحلي',
+      getEndpoint: (s) => {
+        const base = (s.credentials.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(
+          /\/+$/,
+          ''
+        );
+        return `${base}/v1/chat/completions`;
+      },
+      getApiKey: () => '',
+      getModel: (s) => s.credentials.ollamaModel.trim() || 'gemma3:12b',
+      requiresKey: false
+    })
+  ];
+}

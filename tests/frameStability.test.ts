@@ -1,0 +1,58 @@
+import { describe, it, expect } from 'vitest';
+import {
+  computeLuminanceGrid,
+  FrameStabilityDetector
+} from '../src/domain/frameStability';
+
+function makeSyntheticRgba(width: number, height: number, fillByte: number, barRatio = 0): Uint8Array {
+  const buf = new Uint8Array(width * height * 4);
+  const activeCols = Math.floor(width * barRatio);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const val = x < activeCols ? 245 : fillByte;
+      buf[idx] = val;
+      buf[idx + 1] = val;
+      buf[idx + 2] = val;
+      buf[idx + 3] = 255;
+    }
+  }
+  return buf;
+}
+
+describe('FrameStabilityDetector', () => {
+  it('stays idle when static frames match the already-translated frame, and triggers only after typewriter animation settles', () => {
+    const detector = new FrameStabilityDetector({
+      changeThreshold: 4.5,
+      settleThreshold: 1.5
+    });
+
+    const emptyBox = computeLuminanceGrid(makeSyntheticRgba(160, 60, 20, 0), 160, 60);
+    // First seen static frame triggers initial check or baseline
+    const step1 = detector.evaluate(emptyBox);
+    expect(step1).toBe('stabilizing');
+    const step2 = detector.evaluate(emptyBox);
+    expect(step2).toBe('trigger');
+    detector.markTranslated(emptyBox);
+
+    // Standing still on same frame -> idle (zero wasted API calls)
+    expect(detector.evaluate(emptyBox)).toBe('idle');
+    expect(detector.evaluate(emptyBox)).toBe('idle');
+
+    // Typewriter animation starts printing text (20% -> 55% -> 85%)
+    const typing1 = computeLuminanceGrid(makeSyntheticRgba(160, 60, 20, 0.2), 160, 60);
+    const typing2 = computeLuminanceGrid(makeSyntheticRgba(160, 60, 20, 0.55), 160, 60);
+    const typingFinal = computeLuminanceGrid(makeSyntheticRgba(160, 60, 20, 0.85), 160, 60);
+
+    expect(detector.evaluate(typing1)).toBe('stabilizing');
+    expect(detector.evaluate(typing2)).toBe('stabilizing');
+    expect(detector.evaluate(typingFinal)).toBe('stabilizing');
+
+    // Next poll: text stopped animating! Now settled -> trigger translation!
+    expect(detector.evaluate(typingFinal)).toBe('trigger');
+    detector.markTranslated(typingFinal);
+
+    // Subsequent polls on settled dialogue -> idle
+    expect(detector.evaluate(typingFinal)).toBe('idle');
+  });
+});

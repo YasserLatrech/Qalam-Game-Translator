@@ -1,0 +1,220 @@
+import { AiStructuredPayloadSchema, type AiStructuredPayload } from '../shared/schemas';
+
+const RLI = '\u2067'; // Right-to-Left Isolate
+const LRI = '\u2066'; // Left-to-Right Isolate
+const PDI = '\u2069'; // Pop Directional Isolate
+
+const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+
+export function stripDirectionalIsolates(input: string): string {
+  return input.replace(/[\u2066\u2067\u2068\u2069\u200E\u200F]/g, '');
+}
+
+export function cleanMarkdownAndQuotes(raw: string): string {
+  let cleaned = stripDirectionalIsolates(raw).trim();
+
+  // Remove markdown bold/italic asterisks
+  cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1');
+  cleaned = cleaned.replace(/\*([^*]+)\*/g, '$1');
+
+  // Remove wrapping outer quotes if the whole string is quoted
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length > 2) ||
+    (cleaned.startsWith('“') && cleaned.endsWith('”') && cleaned.length > 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  // Collapse multiple spaces while preserving intentional single spaces
+  cleaned = cleaned.replace(/[ \t]{2,}/g, ' ');
+  return cleaned.trim();
+}
+
+export function normalizeArabicPunctuation(input: string): string {
+  if (!ARABIC_CHAR_REGEX.test(input)) {
+    return input;
+  }
+
+  let out = input;
+
+  // Remove ugly French-style spaces before punctuation marks in Arabic sentences
+  out = out.replace(/([\u0600-\u06FF])\s+([,،;؛?؟!:])/g, '$1$2');
+
+  // Convert Latin comma/semicolon/question mark right after Arabic letters into Arabic equivalents
+  // Leaves numbers like 1,250 untouched because '1' is not in [\u0600-\u06FF]
+  out = out.replace(/([\u0600-\u06FF]),/g, '$1،');
+  out = out.replace(/([\u0600-\u06FF]);/g, '$1؛');
+  out = out.replace(/([\u0600-\u06FF])\?/g, '$1؟');
+
+  // Ensure a clean space after Arabic comma/semicolon when immediately followed by an Arabic word
+  out = out.replace(/([،؛])([\u0600-\u06FF])/g, '$1 $2');
+
+  // Normalize three dots into proper clean ellipsis spacing
+  out = out.replace(/\.{4,}/g, '...');
+
+  return out;
+}
+
+/**
+ * Isolates embedded game button prompts ([RB], [L1], (Lv. 12), +250 HP, XP)
+ * inside Unicode Left-To-Right Isolates (U+2066 ... U+2069) so brackets and signs
+ * never mirror or scramble inside an RTL Arabic line.
+ */
+export function isolateEmbeddedLatinTokens(input: string): string {
+  if (!ARABIC_CHAR_REGEX.test(input)) {
+    return input;
+  }
+
+  // Match bracketed Latin/gamepad prompts like [RB], [Ctrl+E], (Lv. 20), OR signed stats +250 HP, OR standalone Latin tokens
+  const tokenPattern =
+    /(\[[A-Za-z0-9+_/\-\s]+\]|\([A-Za-z0-9+_.,/\-\s]+\)|[+-]?\d[\d,.]*\s*[A-Za-z%]+|[A-Za-z][A-Za-z0-9_+.:/-]*)/g;
+
+  const isolated = input.replace(tokenPattern, (match) => `${LRI}${match}${PDI}`);
+  return `${RLI}${isolated}${PDI}`;
+}
+
+export function formatArabicSubtitle(raw: string): string {
+  const cleaned = cleanMarkdownAndQuotes(raw);
+  if (!cleaned) {
+    return '';
+  }
+  const punctuated = normalizeArabicPunctuation(cleaned);
+  return isolateEmbeddedLatinTokens(punctuated);
+}
+
+/**
+ * Splits long Arabic subtitles into visually balanced lines (cinema subtitle standard),
+ * preferring natural pause punctuation (، ؛ . — !) near the midpoint.
+ */
+export function balanceArabicSubtitleLines(
+  rawOrFormatted: string,
+  maxCharsPerLine = 54
+): string[] {
+  const plain = normalizeArabicPunctuation(cleanMarkdownAndQuotes(rawOrFormatted));
+  if (!plain) {
+    return [];
+  }
+
+  // Respect explicit newlines if multi-speaker dialogue
+  if (plain.includes('\n')) {
+    return plain
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .flatMap((line) => balanceSingleParagraph(line, maxCharsPerLine));
+  }
+
+  return balanceSingleParagraph(plain, maxCharsPerLine);
+}
+
+function balanceSingleParagraph(plain: string, maxCharsPerLine: number): string[] {
+  if (plain.length <= maxCharsPerLine) {
+    return [isolateEmbeddedLatinTokens(plain)];
+  }
+
+  const words = plain.split(/\s+/).filter(Boolean);
+  if (words.length <= 2) {
+    return [isolateEmbeddedLatinTokens(plain)];
+  }
+
+  // For typical 2-line subtitles (up to 2.2x maxCharsPerLine), find optimal balanced split
+  if (plain.length <= maxCharsPerLine * 2.25) {
+    const midpoint = plain.length / 2;
+    let bestSplitIndex = 1;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    let runningLen = 0;
+    for (let i = 1; i < words.length; i++) {
+      runningLen += (i === 1 ? 0 : 1) + words[i - 1].length;
+      const distance = Math.abs(runningLen - midpoint);
+      const prevWord = words[i - 1];
+      const endsWithPause = /[،؛.!؟—:]$/.test(prevWord);
+      // Reward splitting right after a natural punctuation pause
+      const score = endsWithPause ? distance * 0.55 : distance;
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestSplitIndex = i;
+      }
+    }
+
+    const line1 = words.slice(0, bestSplitIndex).join(' ');
+    const line2 = words.slice(bestSplitIndex).join(' ');
+    return [isolateEmbeddedLatinTokens(line1), isolateEmbeddedLatinTokens(line2)];
+  }
+
+  // Longer lore paragraphs: greedy balanced chunks
+  const targetLines = Math.ceil(plain.length / maxCharsPerLine);
+  const idealLineLen = Math.ceil(plain.length / targetLines);
+  const lines: string[] = [];
+  let currentWords: string[] = [];
+  let currentLen = 0;
+
+  for (const word of words) {
+    const nextLen = currentLen === 0 ? word.length : currentLen + 1 + word.length;
+    if (currentWords.length > 0 && nextLen > idealLineLen + 6 && lines.length < targetLines - 1) {
+      lines.push(isolateEmbeddedLatinTokens(currentWords.join(' ')));
+      currentWords = [word];
+      currentLen = word.length;
+    } else {
+      currentWords.push(word);
+      currentLen = nextLen;
+    }
+  }
+  if (currentWords.length > 0) {
+    lines.push(isolateEmbeddedLatinTokens(currentWords.join(' ')));
+  }
+
+  return lines;
+}
+
+/**
+ * Resiliently parses structured JSON returned by Vision/Text AI models,
+ * handling markdown code fences or falling back cleanly to plain Arabic text.
+ */
+export function parseAiStructuredResponse(rawText: string): AiStructuredPayload {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      hasDialogue: false,
+      kind: 'dialogue',
+      speaker: null,
+      speakerOriginal: null,
+      arabic: '',
+      choices: [],
+      original: ''
+    };
+  }
+
+  // Strip ```json ... ``` fences if present
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  // Locate outermost JSON object braces
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const jsonSlice = candidate.slice(firstBrace, lastBrace + 1);
+    try {
+      const rawObj: unknown = JSON.parse(jsonSlice);
+      const validated = AiStructuredPayloadSchema.safeParse(rawObj);
+      if (validated.success) {
+        return validated.data;
+      }
+    } catch {
+      // Fall through to plain text fallback
+    }
+  }
+
+  // Plain text fallback
+  const cleanedPlain = cleanMarkdownAndQuotes(trimmed);
+  return {
+    hasDialogue: cleanedPlain.length > 0,
+    kind: 'dialogue',
+    speaker: null,
+    speakerOriginal: null,
+    arabic: cleanedPlain,
+    choices: [],
+    original: ''
+  };
+}

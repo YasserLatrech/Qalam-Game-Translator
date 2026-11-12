@@ -1,0 +1,236 @@
+import { app, BrowserWindow, screen, shell } from 'electron';
+import path from 'node:path';
+import type { AppSettings, OverlayBounds } from '../shared/types';
+
+function resolveRendererEntry(routeHash: string): { isDev: boolean; target: string } {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    return { isDev: true, target: `${devUrl}#${routeHash}` };
+  }
+  const indexHtml = path.join(app.getAppPath(), 'dist', 'index.html');
+  return { isDev: false, target: indexHtml };
+}
+
+function loadRoute(win: BrowserWindow, routeHash: string): void {
+  const entry = resolveRendererEntry(routeHash);
+  if (entry.isDev) {
+    void win.loadURL(entry.target);
+  } else {
+    void win.loadFile(entry.target, { hash: routeHash });
+  }
+}
+
+export class WindowManager {
+  private deckWindow: BrowserWindow | null = null;
+  private overlayWindow: BrowserWindow | null = null;
+  private selectorWindow: BrowserWindow | null = null;
+  private readonly preloadPath: string;
+
+  constructor(
+    preloadPath: string,
+    private readonly onOverlayBoundsChanged: (bounds: OverlayBounds) => void,
+    private readonly onDeckClosed: () => void
+  ) {
+    this.preloadPath = preloadPath;
+  }
+
+  public createControlDeckWindow(): BrowserWindow {
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.focus();
+      return this.deckWindow;
+    }
+
+    const win = new BrowserWindow({
+      width: 1120,
+      height: 750,
+      minWidth: 900,
+      minHeight: 620,
+      backgroundColor: '#0C0D0F',
+      title: 'QALAM // قَلَم — مترجم حوارات الألعاب بالذكاء الاصطناعي',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: this.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false
+      }
+    });
+
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('https://')) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+
+    win.on('closed', () => {
+      this.deckWindow = null;
+      this.onDeckClosed();
+    });
+
+    loadRoute(win, 'deck');
+    this.deckWindow = win;
+    return win;
+  }
+
+  public createOrUpdateOverlayWindow(settings: AppSettings): BrowserWindow {
+    if (!this.overlayWindow || this.overlayWindow.isDestroyed()) {
+      const primary = screen.getPrimaryDisplay();
+      const wa = primary.workArea;
+      const defaultWidth = Math.min(920, Math.round(wa.width * 0.68));
+      const defaultHeight = 215;
+      const initialBounds: OverlayBounds = settings.overlayBounds ?? {
+        x: Math.round(wa.x + (wa.width - defaultWidth) / 2),
+        y: Math.round(wa.y + wa.height - defaultHeight - 28),
+        width: defaultWidth,
+        height: defaultHeight
+      };
+
+      const win = new BrowserWindow({
+        x: initialBounds.x,
+        y: initialBounds.y,
+        width: initialBounds.width,
+        height: initialBounds.height,
+        minWidth: 320,
+        minHeight: 96,
+        transparent: true,
+        frame: false,
+        hasShadow: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        resizable: true,
+        webPreferences: {
+          preload: this.preloadPath,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false
+        }
+      });
+
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+      const persistBounds = () => {
+        if (!win.isDestroyed()) {
+          const b = win.getBounds();
+          this.onOverlayBoundsChanged({
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height
+          });
+        }
+      };
+
+      win.on('moved', persistBounds);
+      win.on('resized', persistBounds);
+
+      loadRoute(win, 'overlay');
+      this.overlayWindow = win;
+    }
+
+    this.applyOverlaySettings(settings);
+    return this.overlayWindow;
+  }
+
+  public applyOverlaySettings(settings: AppSettings): void {
+    const win = this.overlayWindow;
+    if (!win || win.isDestroyed()) return;
+
+    // Exclude our own Arabic HUD from desktopCapturer so placing the HUD directly over
+    // original English subtitles never captures its own Arabic text!
+    win.setContentProtection(settings.appearance.excludeOverlayFromCapture);
+    win.setAlwaysOnTop(true, 'screen-saver');
+
+    if (settings.overlayLocked) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+      win.setFocusable(false);
+    } else {
+      win.setFocusable(true);
+      win.setIgnoreMouseEvents(false);
+    }
+
+    if (settings.overlayVisible) {
+      if (!win.isVisible()) {
+        win.showInactive();
+      }
+    } else if (win.isVisible()) {
+      win.hide();
+    }
+  }
+
+  public openRegionSelectorWindow(): BrowserWindow {
+    if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
+      this.selectorWindow.focus();
+      return this.selectorWindow;
+    }
+
+    const cursorPt = screen.getCursorScreenPoint();
+    const targetDisplay = screen.getDisplayNearestPoint(cursorPt);
+    const { x, y, width, height } = targetDisplay.bounds;
+
+    const win = new BrowserWindow({
+      x,
+      y,
+      width,
+      height,
+      transparent: true,
+      frame: false,
+      fullscreen: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      hasShadow: false,
+      webPreferences: {
+        preload: this.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false
+      }
+    });
+
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setBounds({ x, y, width, height });
+
+    const query = new URLSearchParams({
+      displayId: String(targetDisplay.id),
+      boundsX: String(x),
+      boundsY: String(y),
+      scaleFactor: String(targetDisplay.scaleFactor || 1)
+    }).toString();
+
+    loadRoute(win, `selector?${query}`);
+
+    win.on('closed', () => {
+      this.selectorWindow = null;
+    });
+
+    this.selectorWindow = win;
+    return win;
+  }
+
+  public closeRegionSelectorWindow(): void {
+    if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
+      this.selectorWindow.close();
+      this.selectorWindow = null;
+    }
+  }
+
+  public broadcast(channel: string, payload: unknown): void {
+    const targets = [this.deckWindow, this.overlayWindow, this.selectorWindow];
+    for (const win of targets) {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  }
+
+  public destroyAll(): void {
+    for (const win of [this.selectorWindow, this.overlayWindow, this.deckWindow]) {
+      if (win && !win.isDestroyed()) {
+        win.destroy();
+      }
+    }
+  }
+}

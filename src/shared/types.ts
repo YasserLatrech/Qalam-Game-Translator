@@ -1,0 +1,189 @@
+export type AiProviderId =
+  | 'gemini'
+  | 'groq'
+  | 'openrouter'
+  | 'openai'
+  | 'deepseek'
+  | 'ollama'
+  | 'quick_free';
+
+export type ArabicStyleMode =
+  | 'cinematic_fusha'
+  | 'clear_fusha'
+  | 'moroccan_darija';
+
+export type GameGenrePreset =
+  | 'rpg_fantasy'
+  | 'action_scifi'
+  | 'visual_novel'
+  | 'horror_mystery'
+  | 'general';
+
+export type ArabicFontFamily =
+  | 'ibm_plex'
+  | 'changa'
+  | 'readex'
+  | 'amiri';
+
+export type OverlayTheme =
+  | 'cinema_box'
+  | 'pure_outline'
+  | 'rpg_frame';
+
+export type SubtitleTextColor =
+  | 'pure_white'
+  | 'cinema_gold'
+  | 'ice_cyan'
+  | 'warm_cream';
+
+export type SourceOcrLanguage = 'auto' | 'en-US' | 'fr-FR';
+
+export interface CaptureRegion {
+  displayId: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+}
+
+export interface OverlayBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GlossaryEntry {
+  id: string;
+  source: string;
+  target: string;
+  genderHint?: 'male' | 'female' | 'neutral';
+}
+
+export interface TranslatedChoice {
+  index: number;
+  arabic: string;
+  original?: string;
+}
+
+export interface DialogueTranslation {
+  id: string;
+  timestamp: number;
+  hasDialogue: boolean;
+  kind: 'dialogue' | 'choices' | 'system' | 'lore';
+  speaker: string | null;
+  speakerOriginal: string | null;
+  arabicRaw: string;
+  arabicFormatted: string;
+  arabicLines: string[];
+  choices: TranslatedChoice[];
+  originalText: string;
+  providerUsed: AiProviderId;
+  latencyMs: number;
+  fromCache: boolean;
+  previewDataUrl?: string;
+}
+
+export type OverlayTranslationState =
+  | { status: 'idle'; current: DialogueTranslation | null }
+  | { status: 'stabilizing'; current: DialogueTranslation | null }
+  | { status: 'translating'; current: DialogueTranslation | null }
+  | { status: 'ready'; current: DialogueTranslation }
+  | {
+      status: 'error';
+      current: DialogueTranslation | null;
+      code: string;
+      messageAr: string;
+      messageDetail: string;
+    };
+
+export interface ProviderCredentials {
+  geminiApiKey: string;
+  geminiModel: string;
+  groqApiKey: string;
+  groqModel: string;
+  openrouterApiKey: string;
+  openrouterModel: string;
+  openaiApiKey: string;
+  openaiModel: string;
+  deepseekApiKey: string;
+  deepseekModel: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+}
+
+export interface OverlayAppearance {
+  theme: OverlayTheme;
+  fontFamily: ArabicFontFamily;
+  fontSizePx: number;
+  textColor: SubtitleTextColor;
+  bgOpacity: number;
+  strokeWidthPx: number;
+  showOriginalText: boolean;
+  showSpeakerOriginal: boolean;
+  balanceLines: boolean;
+  maxCharsPerLine: number;
+  excludeOverlayFromCapture: boolean;
+}
+
+export interface HotkeyConfig {
+  translateOnce: string;
+  toggleAutoWatch: string;
+  selectRegion: string;
+  toggleOverlayLock: string;
+  toggleOverlayVisible: string;
+}
+
+export interface AppSettings {
+  activeProvider: AiProviderId;
+  autoFallbackToFree: boolean;
+  arabicStyle: ArabicStyleMode;
+  gameGenre: GameGenrePreset;
+  sourceLanguage: SourceOcrLanguage;
+  watchIntervalMs: number;
+  captureRegion: CaptureRegion | null;
+  overlayBounds: OverlayBounds | null;
+  overlayVisible: boolean;
+  overlayLocked: boolean;
+  credentials: ProviderCredentials;
+  appearance: OverlayAppearance;
+  hotkeys: HotkeyConfig;
+  glossary: GlossaryEntry[];
+}
+
+export interface RuntimeSnapshot {
+  settings: AppSettings;
+  isAutoWatching: boolean;
+  overlayState: OverlayTranslationState;
+  history: DialogueTranslation[];
+  lastCaptureDataUrl: string | null;
+}
+
+export type ApiResponse<T> =
+  | { success: true; data: T }
+  | { success: false; error: { code: string; message: string } };
+
+export interface SampleSceneInput {
+  id: string;
+  title: string;
+  genre: GameGenrePreset;
+  speakerOriginal: string | null;
+  originalText: string;
+  choicesOriginal?: string[];
+}
+
+export interface QalamIpcBridge {
+  getSnapshot: () => Promise<RuntimeSnapshot>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<ApiResponse<AppSettings>>;
+  translateNow: () => Promise<ApiResponse<DialogueTranslation | null>>;
+  toggleAutoWatch: () => Promise<ApiResponse<boolean>>;
+  openRegionSelector: () => Promise<ApiResponse<boolean>>;
+  submitRegionSelection: (region: CaptureRegion | null) => Promise<ApiResponse<CaptureRegion | null>>;
+  toggleOverlayLock: () => Promise<ApiResponse<boolean>>;
+  toggleOverlayVisibility: () => Promise<ApiResponse<boolean>>;
+  clearContextMemory: () => Promise<ApiResponse<boolean>>;
+  runSampleScene: (sample: SampleSceneInput) => Promise<ApiResponse<DialogueTranslation>>;
+  testProviderConnection: () => Promise<ApiResponse<{ latencyMs: number; sampleArabic: string }>>;
+  onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => () => void;
+}

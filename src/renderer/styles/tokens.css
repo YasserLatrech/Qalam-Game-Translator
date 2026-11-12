@@ -1,0 +1,237 @@
+:root {
+  /* Intentional Tactical Hardware + Cinema Workbench Tokens */
+  --bg-chassis: #0b0c0e;
+  --bg-panel: #121418;
+  --bg-elevated: #191c22;
+  --bg-recessed: #08090b;
+  --border-hairline: #262a33;
+  --border-strong: #373d4a;
+
+  --text-primary: #f4f2ec;
+  --text-secondary: #b6bcc8;
+  --text-muted: #7d8594;
+
+  --accent-amber: #ffb020;
+  --accent-amber-dim: rgba(255, 176, 32, 0.14);
+  --accent-signal: #ff5500;
+  --accent-phosphor: #34d399;
+  --accent-danger: #f87171;
+
+  --font-ui: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+  --font-heading: 'Changa', 'IBM Plex Sans Arabic', sans-serif;
+  --font-mono: 'JetBrains Mono', Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+/* Strictly zero letter-spacing on Arabic text so cursive ligatures never fracture */
+[dir='rtl'],
+.arabic-text {
+  letter-spacing: 0 !important;
+  font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1;
+}
+
+.mono-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Font family utility classes for live subtitle customization */
+.sub-font-ibm_plex {
+  font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+}
+
+.sub-font-changa {
+  font-family: 'Changa', 'IBM Plex Sans Arabic', sans-serif;
+}
+
+.sub-font-readex {
+  font-family: 'Readex Pro', 'IBM Plex Sans Arabic', sans-serif;
+}
+
+.sub-font-amiri {
+  font-family: 'Amiri', 'Traditional Arabic', serif;
+}
+
+/* Subtitle color presets */
+.sub-color-pure_white {
+  color: #ffffff;
+}
+
+.sub-color-cinema_gold {
+  color: #ffe066;
+}
+
+.sub-color-ice_cyan {
+  color: #dff9fb;
+}
+
+.sub-color-warm_cream {
+  color: #f8f1e0;
+}
+
+/* Crisp studio-grade outer stroke that never chokes Arabic dots or thin strokes */
+.cinema-stroked-arabic {
+  paint-order: stroke fill;
+  -webkit-text-stroke: var(--sub-stroke, 4px) #050608;
+  text-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.96),
+    0 0 18px rgba(0, 0, 0, 0.78);
+  line-height: 1.66;
+  font-weight: 600;
+}
+
+/* Tactile Hardware Buttons */
+.hw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 80ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 120ms ease,
+    border-color 120ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 0 #07080a;
+}
+
+.hw-btn:hover {
+  background: #22262f;
+  border-color: #4b5364;
+}
+
+.hw-btn:active {
+  transform: scale(0.97) translateY(1px);
+  box-shadow: none;
+}
+
+.hw-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hw-btn-signal {
+  background: var(--accent-signal);
+  border-color: #ff742e;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 0 #8a2c00;
+}
+
+.hw-btn-signal:hover {
+  background: #ff6417;
+  border-color: #ff8c52;
+}
+
+.hw-btn-amber {
+  background: var(--accent-amber-dim);
+  border-color: rgba(255, 176, 32, 0.55);
+  color: var(--accent-amber);
+}
+
+.hw-btn-amber:hover {
+  background: rgba(255, 176, 32, 0.22);
+}
+
+.hw-btn-watch-active {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: var(--accent-phosphor);
+  color: var(--accent-phosphor);
+}
+
+.kbd-badge {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+
+.hw-input,
+.hw-select {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.hw-input:focus,
+.hw-select:focus {
+  border-color: var(--accent-amber);
+}
+
+/* Custom sleek scrollbars for Control Deck */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-chassis);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b303b;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3e4554;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  animation: pulse-dot 1.2s infinite ease-in-out;
+}
