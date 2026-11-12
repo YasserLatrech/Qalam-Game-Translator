@@ -119,6 +119,7 @@ export class OpenGptProvider implements AiTranslatorPort {
           body: {
             model,
             messages,
+            ...(model.includes('gemini-2.5') ? { reasoning: { effort: 'none' } } : {}),
             temperature: 0.3,
             max_tokens: 300
           },

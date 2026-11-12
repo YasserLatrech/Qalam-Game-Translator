@@ -72,9 +72,21 @@ function isHudTelemetryNoiseLine(line: string, sourceLanguage: SourceOcrLanguage
 
   // Ignore URLs, FPS/GPU/Ping overlays, bare stats/counters, or single compass letters
   if (/^https?:\/\//i.test(trimmed)) return true;
-  if (/\b\d+\s*fps\b/i.test(trimmed)) return true;
+  if (/\b\d+\s*fps\b|\bfps\s*[:.]?\s*\d+\b/i.test(trimmed)) return true;
   if (/\b(?:gpu|cpu|ping|ms|ram)\b.*\d+/i.test(trimmed) && trimmed.length < 36) return true;
   if (/^(?:HP|MP|SP|XP|AP|LV|LVL)\s*[:.]?\s*\d[\d\s/%]*$/i.test(trimmed)) return true;
+  // Combined HUD telemetry bars (e.g. "FPS 144  HP 100  LV 45") that leave zero conversational words
+  if (
+    /\d/.test(trimmed) &&
+    trimmed
+      .replace(
+        /\b(?:FPS|HP|MP|SP|XP|AP|LP|BP|LV|LVL|GPU|CPU|PING|MS|RAM|VRAM|AMMO|KM|MPH|KPH)\b/gi,
+        ''
+      )
+      .replace(/[\d\s.,:%/+\-x×|()[\]°]/g, '').length === 0
+  ) {
+    return true;
+  }
   if (/^\d{1,4}\s*[x×/]\s*\d{1,4}$/i.test(trimmed)) return true;
   if (/^[\d\s.,:%/+\-x×|()[\]]+$/.test(trimmed)) return true;
   if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(trimmed)) return true;
@@ -597,9 +609,10 @@ export class TranslationService {
             initialDedupSig === this.lastDedupSignature;
 
           if (!alreadySettledSameLine) {
-            const maxChecks = isFromAutoWatch ? 5 : 2;
+            const maxChecks = isFromAutoWatch ? 5 : 1;
+            const settleDelayMs = isFromAutoWatch ? 150 : 95;
             for (let check = 0; check < maxChecks; check++) {
-              await delay(160);
+              await delay(settleDelayMs);
               const nextSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
               if (!hasReadableDialogueText(nextSnap.extracted)) {
                 this.clearActiveDialogue();

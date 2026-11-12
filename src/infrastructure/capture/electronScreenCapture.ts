@@ -263,8 +263,8 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
     const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
 
-    // Ultra-lightweight 480p thumbnail (~16x less RAM & GPU bandwidth) when only probing frame stability!
-    const reqWidth = lowResProbeOnly ? Math.min(480, physWidth) : physWidth;
+    // Lightweight 720p thumbnail (~7x less pixel volume than 1080p) preserves crisp thin 1-line subtitle detection
+    const reqWidth = lowResProbeOnly ? Math.min(720, physWidth) : physWidth;
     const reqHeight = lowResProbeOnly
       ? Math.max(36, Math.round((physHeight * reqWidth) / physWidth))
       : physHeight;

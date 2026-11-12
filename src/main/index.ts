@@ -116,11 +116,19 @@ async function speakArabicLine(
   const seq = ++speechSeq;
   const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
 
-  const firstSynthesized = await ttsEngine.synthesizeSmoothAudio(
+  // Launch Clause 1 and Clause 2 concurrently over the multiplexed Edge WebSocket so Clause 2
+  // buffers immediately behind Clause 1 without any inter-clause gap.
+  const firstPromise = ttsEngine.synthesizeSmoothAudio(
     clauses[0],
     settings.voice,
     openAiKey
   );
+  const secondPromise =
+    clauses.length > 1
+      ? ttsEngine.synthesizeSmoothAudio(clauses[1], settings.voice, openAiKey).catch(() => null)
+      : null;
+
+  const firstSynthesized = await firstPromise;
   if (!firstSynthesized || seq !== speechSeq) {
     return false;
   }
@@ -140,9 +148,8 @@ async function speakArabicLine(
   };
   windowManager.sendToDeck('qalam:tts-speak', firstPayload);
 
-  if (clauses.length > 1 && seq === speechSeq) {
-    void ttsEngine
-      .synthesizeSmoothAudio(clauses[1], settings.voice, openAiKey)
+  if (secondPromise && seq === speechSeq) {
+    void secondPromise
       .then((secondSynthesized) => {
         if (!secondSynthesized || seq !== speechSeq || !windowManager) return;
         if (!isPreview) {
@@ -582,6 +589,9 @@ async function bootstrap(): Promise<void> {
   service.subscribe((snapshot) => {
     windowManager?.broadcast('qalam:snapshot-updated', snapshot);
     refreshTrayMenu();
+    if (snapshot.overlayState.status === 'translating' && snapshot.settings.voice.enabled) {
+      ttsEngine?.prewarm();
+    }
   });
 
   service.onDialoguePublished((translation, settings) => {
