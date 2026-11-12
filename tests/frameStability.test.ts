@@ -24,11 +24,11 @@ describe('FrameStabilityDetector', () => {
   it('stays idle when static frames match the already-translated frame, and triggers only after typewriter animation settles', () => {
     const detector = new FrameStabilityDetector({
       changeThreshold: 4.5,
-      settleThreshold: 1.5
+      settleThreshold: 1.5,
+      maxStabilizingTicks: 5
     });
 
     const emptyBox = computeLuminanceGrid(makeSyntheticRgba(160, 60, 20, 0), 160, 60);
-    // First seen static frame triggers initial check or baseline
     const step1 = detector.evaluate(emptyBox);
     expect(step1).toBe('stabilizing');
     const step2 = detector.evaluate(emptyBox);
@@ -54,5 +54,25 @@ describe('FrameStabilityDetector', () => {
 
     // Subsequent polls on settled dialogue -> idle
     expect(detector.evaluate(typingFinal)).toBe('idle');
+  });
+
+  it('never hangs forever in stabilizing when 3D game background keeps moving behind subtitles', () => {
+    const detector = new FrameStabilityDetector({
+      changeThreshold: 3.8,
+      settleThreshold: 1.5,
+      maxStabilizingTicks: 3
+    });
+
+    const baseline = computeLuminanceGrid(makeSyntheticRgba(160, 60, 15, 0), 160, 60);
+    detector.markTranslated(baseline);
+
+    const moving1 = computeLuminanceGrid(makeSyntheticRgba(160, 60, 50, 0.4), 160, 60);
+    const moving2 = computeLuminanceGrid(makeSyntheticRgba(160, 60, 85, 0.4), 160, 60);
+    const moving3 = computeLuminanceGrid(makeSyntheticRgba(160, 60, 120, 0.4), 160, 60);
+
+    expect(detector.evaluate(moving1)).toBe('stabilizing');
+    expect(detector.evaluate(moving2)).toBe('stabilizing');
+    // Hits maxStabilizingTicks=3 -> forces trigger despite continuous background motion!
+    expect(detector.evaluate(moving3)).toBe('trigger');
   });
 });

@@ -156,7 +156,19 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
     const res = await window.qalamApi.translateNow();
     if (!res.success) {
       setStatusBanner({ kind: 'err', text: res.error.message });
+      return;
     }
+    if (!res.data) {
+      setStatusBanner({
+        kind: 'err',
+        text: 'تم التقاط الشاشة (انظر «آخر لقطة» أسفل القائمة)، لكن لم يُكتشف نص حوار واضح فيها — افتح اللعبة واضغط Alt+R لتحديد منطقة الحوار'
+      });
+      return;
+    }
+    setStatusBanner({
+      kind: 'ok',
+      text: `تمت الترجمة في ${res.data.latencyMs}ms — «${res.data.arabicRaw.slice(0, 72)}»`
+    });
   };
 
   const handleRunSample = async (sample: SampleSceneInput) => {

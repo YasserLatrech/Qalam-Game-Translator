@@ -4,11 +4,12 @@
   "description": "QALAM HUD — Real-time AI Game Screen Dialogue Translator with Studio-Grade Arabic Typography",
   "main": "dist-electron/main/index.js",
   "scripts": {
+    "postinstall": "node scripts/ensure-electron.mjs",
     "dev": "node scripts/dev.mjs",
     "build": "npm run build:renderer && npm run build:electron",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
-    "start": "npm run build && electron .",
+    "start": "node scripts/ensure-electron.mjs && npm run build && electron .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
   },

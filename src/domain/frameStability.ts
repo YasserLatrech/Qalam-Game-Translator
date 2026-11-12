@@ -8,6 +8,11 @@ export interface FrameStabilityOptions {
   changeThreshold?: number;
   /** Maximum mean pixel luminance delta vs immediately previous poll to count as settled (typewriter finished) */
   settleThreshold?: number;
+  /**
+   * Maximum consecutive stabilizing ticks before forcing a trigger.
+   * Ensures subtitles rendered over moving 3D backgrounds (rain, fire, combat) never hang forever.
+   */
+  maxStabilizingTicks?: number;
 }
 
 /**
@@ -73,22 +78,27 @@ export function meanGridDelta(a: Uint8Array, b: Uint8Array): number {
 
 /**
  * Prevents translating half-printed RPG typewriter animations and eliminates redundant
- * API calls when the player stands still on an already-translated screen.
+ * API calls when the player stands still on an already-translated screen, while capping
+ * wait time so moving 3D game backgrounds behind subtitles still trigger reliably.
  */
 export class FrameStabilityDetector {
   private readonly changeThreshold: number;
   private readonly settleThreshold: number;
+  private readonly maxStabilizingTicks: number;
   private previousGrid: Uint8Array | null = null;
   private lastTranslatedGrid: Uint8Array | null = null;
+  private consecutiveStabilizing = 0;
 
   constructor(options: FrameStabilityOptions = {}) {
     this.changeThreshold = options.changeThreshold ?? 4.2;
     this.settleThreshold = options.settleThreshold ?? 1.6;
+    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 4;
   }
 
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {
     if (!this.previousGrid) {
       this.previousGrid = currentGrid;
+      this.consecutiveStabilizing = 1;
       return 'stabilizing';
     }
 
@@ -99,26 +109,36 @@ export class FrameStabilityDetector {
     if (this.lastTranslatedGrid) {
       const deltaFromTranslated = meanGridDelta(currentGrid, this.lastTranslatedGrid);
       if (deltaFromTranslated < this.changeThreshold) {
+        this.consecutiveStabilizing = 0;
         return 'idle';
       }
     }
 
-    // Screen differs from lastTranslatedGrid, but is it still animating (typewriter / camera fade)?
+    // Screen differs from lastTranslatedGrid; wait briefly if typewriter animation is active,
+    // unless 3D background motion has kept us waiting for maxStabilizingTicks.
     if (deltaPrev >= this.settleThreshold) {
+      this.consecutiveStabilizing += 1;
+      if (this.consecutiveStabilizing >= this.maxStabilizingTicks) {
+        this.consecutiveStabilizing = 0;
+        return 'trigger';
+      }
       return 'stabilizing';
     }
 
     // Changed from last translation AND settled between consecutive samples!
+    this.consecutiveStabilizing = 0;
     return 'trigger';
   }
 
   public markTranslated(grid: Uint8Array): void {
     this.lastTranslatedGrid = grid;
     this.previousGrid = grid;
+    this.consecutiveStabilizing = 0;
   }
 
   public reset(): void {
     this.previousGrid = null;
     this.lastTranslatedGrid = null;
+    this.consecutiveStabilizing = 0;
   }
 }

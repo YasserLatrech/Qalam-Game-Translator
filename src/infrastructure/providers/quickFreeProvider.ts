@@ -1,6 +1,6 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
 import type { AiStructuredPayload } from '../../shared/schemas';
-import type { AppSettings } from '../../shared/types';
+import type { AppSettings, GlossaryEntry } from '../../shared/types';
 
 interface MyMemoryApiResponse {
   responseData?: {
@@ -39,6 +39,10 @@ function extractDialogueAndChoicesFromPrompt(userPrompt: string): {
   return { speaker, dialogue, choices };
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export class QuickFreeProvider implements AiTranslatorPort {
   public readonly id = 'quick_free' as const;
 
@@ -58,56 +62,129 @@ export class QuickFreeProvider implements AiTranslatorPort {
     );
   }
 
-  private async translateSingleSegment(
-    text: string,
-    sourceLang: 'en' | 'fr'
-  ): Promise<string> {
-    const trimmed = text.trim();
-    if (!trimmed) return '';
+  private async callGoogleGtx(maskedText: string, sourceLang: string): Promise<string> {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sourceLang
+    )}&tl=ar&dt=t&q=${encodeURIComponent(maskedText)}`;
 
-    // Protect game button tokens like [RB], [E], [L1] with numeric placeholders during MT
-    const tokens: string[] = [];
-    const masked = trimmed.replace(/\[[A-Za-z0-9+_/\-\s]+\]/g, (match) => {
-      const idx = tokens.length;
-      tokens.push(match);
-      return `{{BTN_${idx}}}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(7500)
     });
 
+    if (!res.ok) {
+      throw new Error(`GTX HTTP ${res.status}`);
+    }
+
+    const raw: unknown = await res.json();
+    if (!Array.isArray(raw) || !Array.isArray(raw[0])) {
+      throw new Error('Unexpected GTX payload shape');
+    }
+
+    const segments = raw[0] as unknown[];
+    const joined = segments
+      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+
+    if (!joined) {
+      throw new Error('Empty GTX translation');
+    }
+    return joined;
+  }
+
+  private async callMyMemoryFallback(
+    maskedText: string,
+    sourceLang: 'en' | 'fr'
+  ): Promise<string> {
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      masked.slice(0, 480)
+      maskedText.slice(0, 440)
     )}&langpair=${sourceLang}|ar`;
 
     const res = await fetch(url, {
       method: 'GET',
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(9000)
     });
 
     if (!res.ok) {
-      throw new AppError(
-        `QuickFree HTTP ${res.status}`,
-        'FREE_TRANSLATE_ERROR',
-        'تعذر الاتصال بخدمة الترجمة السريعة المجانية — يُنصح بإضافة مفتاح Gemini أو Groq المجاني'
-      );
+      throw new Error(`MyMemory HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as MyMemoryApiResponse;
-    let translated = data.responseData?.translatedText?.trim() ?? '';
-
-    if (!translated) {
-      throw new AppError(
-        'Empty response from free translation endpoint',
-        'EMPTY_FREE_TRANSLATION',
-        'لم تُرجع الخدمة المجانية نصاً — أضف مفتاح Gemini أو Groq المجاني لأفضل جودة'
-      );
+    const translated = data.responseData?.translatedText?.trim() ?? '';
+    if (
+      !translated ||
+      /MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(translated)
+    ) {
+      throw new Error('MyMemory quota or length error');
     }
+    return translated;
+  }
 
-    // Restore protected button tokens
-    translated = translated.replace(/\{\{\s*BTN_(\d+)\s*\}\}/gi, (_, numStr: string) => {
-      const idx = Number.parseInt(numStr, 10);
-      return tokens[idx] ?? '';
+  private async translateSingleSegment(
+    text: string,
+    settings: AppSettings
+  ): Promise<string> {
+    const trimmed = text.trim();
+    if (!trimmed) return '';
+
+    // Protect game button tokens like [RB], [E], [L1] and custom glossary terms before MT
+    const protectedTokens: string[] = [];
+    let masked = trimmed.replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, (match) => {
+      const idx = protectedTokens.length;
+      protectedTokens.push(match);
+      return `⟦${idx}⟧`;
     });
 
-    return translated;
+    const sortedGlossary: GlossaryEntry[] = [...settings.glossary].sort(
+      (a, b) => b.source.length - a.source.length
+    );
+    for (const entry of sortedGlossary) {
+      const src = entry.source.trim();
+      const tgt = entry.target.trim();
+      if (!src || !tgt) continue;
+      const rx = new RegExp(`\\b${escapeRegExp(src)}\\b`, 'gi');
+      masked = masked.replace(rx, () => {
+        const idx = protectedTokens.length;
+        protectedTokens.push(tgt);
+        return `⟦${idx}⟧`;
+      });
+    }
+
+    const gtxSourceLang =
+      settings.sourceLanguage === 'fr-FR'
+        ? 'fr'
+        : settings.sourceLanguage === 'en-US'
+          ? 'en'
+          : 'auto';
+
+    let translated = '';
+    try {
+      translated = await this.callGoogleGtx(masked, gtxSourceLang);
+    } catch {
+      const isFrench =
+        settings.sourceLanguage === 'fr-FR' || /[éèêàùçœîô]/i.test(masked);
+      try {
+        translated = await this.callMyMemoryFallback(masked, isFrench ? 'fr' : 'en');
+      } catch {
+        throw new AppError(
+          'Free translation endpoints unreachable',
+          'FREE_TRANSLATE_ERROR',
+          'تعذر الاتصال بخدمة الترجمة المجانية — تأكد من الاتصال بالإنترنت أو أضف مفتاح Gemini / Groq'
+        );
+      }
+    }
+
+    // Restore protected button tokens & glossary replacements
+    translated = translated.replace(/⟦\s*(\d+)\s*⟧/g, (_, numStr: string) => {
+      const idx = Number.parseInt(numStr, 10);
+      return protectedTokens[idx] ?? '';
+    });
+
+    return translated.trim();
   }
 
   public async translateFromText(
@@ -116,25 +193,25 @@ export class QuickFreeProvider implements AiTranslatorPort {
     settings: AppSettings
   ): Promise<AiStructuredPayload> {
     const { speaker, dialogue, choices } = extractDialogueAndChoicesFromPrompt(userPrompt);
-    const isFrench =
-      settings.sourceLanguage === 'fr-FR' ||
-      /[éèêàùçœîô]/i.test(dialogue);
-    const langCode: 'en' | 'fr' = isFrench ? 'fr' : 'en';
 
-    const arabicDialogue = await this.translateSingleSegment(dialogue, langCode);
-
-    const translatedChoices = await Promise.all(
-      choices.map(async (c, index) => ({
-        index: index + 1,
-        arabic: await this.translateSingleSegment(c, langCode),
-        original: c
-      }))
-    );
+    const [arabicDialogue, translatedChoices, translatedSpeaker] = await Promise.all([
+      dialogue.trim() ? this.translateSingleSegment(dialogue, settings) : Promise.resolve(''),
+      Promise.all(
+        choices.map(async (c, index) => ({
+          index: index + 1,
+          arabic: await this.translateSingleSegment(c, settings),
+          original: c
+        }))
+      ),
+      speaker && speaker.length >= 2 && speaker.length <= 28
+        ? this.translateSingleSegment(speaker, settings).catch(() => speaker)
+        : Promise.resolve(speaker)
+    ]);
 
     return {
       hasDialogue: arabicDialogue.length > 0 || translatedChoices.length > 0,
       kind: translatedChoices.length > 0 ? 'choices' : 'dialogue',
-      speaker: speaker,
+      speaker: translatedSpeaker || speaker,
       speakerOriginal: speaker,
       arabic: arabicDialogue,
       choices: translatedChoices,

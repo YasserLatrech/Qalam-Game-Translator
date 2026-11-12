@@ -17,6 +17,21 @@ export interface CapturedFrame extends BitmapFrame {
   dataUrl: string;
 }
 
+export interface OcrLineBox {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface StructuredOcrResult {
+  text: string;
+  bitmapWidth: number;
+  bitmapHeight: number;
+  lines: OcrLineBox[];
+}
+
 export interface ScreenCapturePort {
   captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame>;
   captureFullFrame(region: CaptureRegion | null): Promise<CapturedFrame>;
@@ -24,6 +39,10 @@ export interface ScreenCapturePort {
 
 export interface LocalOcrPort {
   extractText(pngBase64: string, language: SourceOcrLanguage): Promise<string>;
+  extractStructured?(
+    pngBase64: string,
+    language: SourceOcrLanguage
+  ): Promise<StructuredOcrResult>;
 }
 
 export interface AiTranslatorPort {

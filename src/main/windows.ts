@@ -24,6 +24,7 @@ export class WindowManager {
   private deckWindow: BrowserWindow | null = null;
   private overlayWindow: BrowserWindow | null = null;
   private selectorWindow: BrowserWindow | null = null;
+  private deckHiddenForSelector = false;
   private readonly preloadPath: string;
 
   constructor(
@@ -36,6 +37,11 @@ export class WindowManager {
 
   public createControlDeckWindow(): BrowserWindow {
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      if (this.deckWindow.isMinimized()) {
+        this.deckWindow.restore();
+      }
+      this.deckWindow.setOpacity(1);
+      this.deckWindow.show();
       this.deckWindow.focus();
       return this.deckWindow;
     }
@@ -63,6 +69,12 @@ export class WindowManager {
       return { action: 'deny' };
     });
 
+    win.on('restore', () => {
+      if (!win.isDestroyed()) {
+        win.setOpacity(1);
+      }
+    });
+
     win.on('closed', () => {
       this.deckWindow = null;
       this.onDeckClosed();
@@ -71,6 +83,26 @@ export class WindowManager {
     loadRoute(win, 'deck');
     this.deckWindow = win;
     return win;
+  }
+
+  /**
+   * Temporarily cloaks ControlDeck during a manual "Translate Now" button click
+   * so DWM captures the game window behind Qalam rather than Qalam's own UI.
+   */
+  public async temporarilyCloakDeckForCapture(): Promise<() => void> {
+    const win = this.deckWindow;
+    if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
+      return () => undefined;
+    }
+
+    win.setOpacity(0);
+    await new Promise((resolve) => setTimeout(resolve, 90));
+
+    return () => {
+      if (!win.isDestroyed()) {
+        win.setOpacity(1);
+      }
+    };
   }
 
   public createOrUpdateOverlayWindow(settings: AppSettings): BrowserWindow {
@@ -137,7 +169,7 @@ export class WindowManager {
     const win = this.overlayWindow;
     if (!win || win.isDestroyed()) return;
 
-    // Exclude our own Arabic HUD from desktopCapturer so placing the HUD directly over
+    // Exclude our own Arabic HUD from screen captures so placing the HUD directly over
     // original English subtitles never captures its own Arabic text!
     win.setContentProtection(settings.appearance.excludeOverlayFromCapture);
     win.setAlwaysOnTop(true, 'screen-saver');
@@ -163,6 +195,17 @@ export class WindowManager {
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
       this.selectorWindow.focus();
       return this.selectorWindow;
+    }
+
+    // Hide ControlDeck while drawing capture box so the gamer sees the game screen unobstructed
+    if (
+      this.deckWindow &&
+      !this.deckWindow.isDestroyed() &&
+      this.deckWindow.isVisible() &&
+      !this.deckWindow.isMinimized()
+    ) {
+      this.deckHiddenForSelector = true;
+      this.deckWindow.hide();
     }
 
     const cursorPt = screen.getCursorScreenPoint();
@@ -204,16 +247,34 @@ export class WindowManager {
 
     win.on('closed', () => {
       this.selectorWindow = null;
+      if (this.deckHiddenForSelector && this.deckWindow && !this.deckWindow.isDestroyed()) {
+        this.deckHiddenForSelector = false;
+        this.deckWindow.show();
+      }
     });
 
     this.selectorWindow = win;
     return win;
   }
 
-  public closeRegionSelectorWindow(): void {
+  public closeRegionSelectorWindow(didSelectRegion = false): void {
+    const shouldHandleDeck = this.deckHiddenForSelector;
+    this.deckHiddenForSelector = false;
+
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
       this.selectorWindow.close();
       this.selectorWindow = null;
+    }
+
+    if (shouldHandleDeck && this.deckWindow && !this.deckWindow.isDestroyed()) {
+      if (didSelectRegion) {
+        // Keep Qalam in taskbar and leave the game unobstructed for live HUD play
+        this.deckWindow.showInactive();
+        this.deckWindow.minimize();
+      } else {
+        this.deckWindow.show();
+        this.deckWindow.focus();
+      }
     }
   }
 

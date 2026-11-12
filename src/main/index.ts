@@ -16,8 +16,16 @@ import type {
 } from '../shared/types';
 import { WindowManager } from './windows';
 
+// Force synchronous DXGI/GDI screen capture on Windows instead of Chromium's async WGC
+// thumbnail capturer, which can return 0x0 or blank black frames on single-shot grabs.
+app.commandLine.appendSwitch(
+  'disable-features',
+  'AllowWgcScreenCapturer,AllowWgcWindowCapturer,AllowWgcDesktopCapturer,AllowWgcZeroHz'
+);
+
 let service: TranslationService | null = null;
 let windowManager: WindowManager | null = null;
+let screenCapture: ElectronScreenCapture | null = null;
 let nativeOcr: WindowsNativeOcr | null = null;
 let watchTimer: NodeJS.Timeout | null = null;
 
@@ -69,6 +77,9 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     const next = !service.getSnapshot().isAutoWatching;
     service.setAutoWatchingState(next);
     restartWatchLoop();
+    if (next) {
+      void service.translateCurrentScreen().catch(() => undefined);
+    }
   });
 
   tryReg(settings.hotkeys.selectRegion, () => {
@@ -89,6 +100,10 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     void service.updateSettings({ overlayVisible: nextVis }).then((updated) => {
       windowManager?.applyOverlaySettings(updated);
     });
+  });
+
+  tryReg('Alt+D', () => {
+    windowManager?.createControlDeckWindow();
   });
 }
 
@@ -120,9 +135,17 @@ function wireIpcHandlers(): void {
 
   ipcMain.handle('qalam:translate-now', async () => {
     try {
-      if (!service) throw new Error('Not ready');
-      const res = await service.translateCurrentScreen();
-      return { success: true, data: res };
+      if (!service || !screenCapture || !windowManager) throw new Error('Not ready');
+      // Cloak ControlDeck briefly during pixel grab so Qalam captures the game behind it
+      screenCapture.setManualCloakHook(() =>
+        windowManager!.temporarilyCloakDeckForCapture()
+      );
+      try {
+        const res = await service.translateCurrentScreen(false);
+        return { success: true, data: res };
+      } finally {
+        screenCapture.setManualCloakHook(null);
+      }
     } catch (err) {
       return { success: false, error: toErrorResponse(err) };
     }
@@ -153,14 +176,16 @@ function wireIpcHandlers(): void {
     'qalam:submit-region',
     async (_e, region: CaptureRegion | null): Promise<ApiResponse<CaptureRegion | null>> => {
       try {
-        windowManager?.closeRegionSelectorWindow();
+        windowManager?.closeRegionSelectorWindow(Boolean(region));
         if (!service) throw new Error('Not ready');
         if (region) {
           await service.updateSettings({ captureRegion: region });
-          // Automatically run an immediate translation of the newly selected dialogue box!
+          // Automatically enable Auto-Watch & run immediate translation so gameplay translates live!
+          service.setAutoWatchingState(true);
+          restartWatchLoop();
           setTimeout(() => {
-            void service?.translateCurrentScreen().catch(() => undefined);
-          }, 180);
+            void service?.translateCurrentScreen(false).catch(() => undefined);
+          }, 160);
         }
         return { success: true, data: region };
       } catch (err) {
@@ -229,8 +254,10 @@ async function bootstrap(): Promise<void> {
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.js');
 
   const configStore = new JsonConfigStore(userDataDir);
-  const screenCapture = new ElectronScreenCapture();
   nativeOcr = new WindowsNativeOcr(ocrScriptPath);
+  screenCapture = new ElectronScreenCapture((x, y, w, h) =>
+    nativeOcr!.captureScreenRegionPng(x, y, w, h)
+  );
 
   const providers = [
     new GeminiProvider(),

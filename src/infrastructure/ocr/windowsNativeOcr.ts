@@ -1,25 +1,36 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
-import { AppError, type LocalOcrPort } from '../../application/ports';
+import {
+  AppError,
+  type LocalOcrPort,
+  type OcrLineBox,
+  type StructuredOcrResult
+} from '../../application/ports';
 import type { SourceOcrLanguage } from '../../shared/types';
-
-interface PendingOcrRequest {
-  resolve: (text: string) => void;
-  reject: (err: Error) => void;
-  timer: NodeJS.Timeout;
-}
 
 interface WorkerResponsePayload {
   id?: string;
   ok?: boolean;
   text?: string;
+  bitmapWidth?: number;
+  bitmapHeight?: number;
+  lines?: OcrLineBox[];
+  base64?: string;
+  width?: number;
+  height?: number;
   error?: string;
+}
+
+interface PendingWorkerRequest {
+  resolve: (payload: WorkerResponsePayload) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
 }
 
 export class WindowsNativeOcr implements LocalOcrPort {
   private worker: ChildProcessWithoutNullStreams | null = null;
-  private readonly pending = new Map<string, PendingOcrRequest>();
+  private readonly pending = new Map<string, PendingWorkerRequest>();
 
   constructor(private readonly scriptPath: string) {}
 
@@ -50,9 +61,9 @@ export class WindowsNativeOcr implements LocalOcrPort {
         this.pending.delete(parsed.id);
 
         if (parsed.ok) {
-          entry.resolve(parsed.text ?? '');
+          entry.resolve(parsed);
         } else {
-          entry.reject(new Error(parsed.error ?? 'Windows OCR failed'));
+          entry.reject(new Error(parsed.error ?? 'Windows worker operation failed'));
         }
       } catch {
         // Ignore non-JSON stdout noise
@@ -63,7 +74,7 @@ export class WindowsNativeOcr implements LocalOcrPort {
       this.worker = null;
       for (const [, req] of this.pending) {
         clearTimeout(req.timer);
-        req.reject(new Error('Windows OCR worker exited unexpectedly'));
+        req.reject(new Error('Windows native worker exited unexpectedly'));
       }
       this.pending.clear();
     });
@@ -72,31 +83,84 @@ export class WindowsNativeOcr implements LocalOcrPort {
     return child;
   }
 
-  public async extractText(pngBase64: string, language: SourceOcrLanguage): Promise<string> {
+  private sendRequest(
+    requestBody: Record<string, unknown>,
+    timeoutMs = 7000
+  ): Promise<WorkerResponsePayload> {
     const worker = this.ensureWorker();
     const id = crypto.randomUUID();
 
-    return new Promise<string>((resolve, reject) => {
+    return new Promise<WorkerResponsePayload>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
           new AppError(
-            'Windows Native OCR timed out',
+            'Windows Native OCR/Capture worker timed out',
             'OCR_TIMEOUT',
-            'انتهت مهلة قراءة النص من الشاشة'
+            'انتهت مهلة قراءة الشاشة المحلية'
           )
         );
-      }, 6000);
+      }, timeoutMs);
 
       this.pending.set(id, { resolve, reject, timer });
-
-      const payload = JSON.stringify({
-        id,
-        base64: pngBase64,
-        lang: language === 'auto' ? 'en-US' : language
-      });
+      const payload = JSON.stringify({ id, ...requestBody });
       worker.stdin.write(`${payload}\n`, 'utf-8');
     });
+  }
+
+  public async extractStructured(
+    pngBase64: string,
+    language: SourceOcrLanguage
+  ): Promise<StructuredOcrResult> {
+    const resp = await this.sendRequest({
+      cmd: 'ocr',
+      base64: pngBase64,
+      lang: language
+    });
+
+    return {
+      text: resp.text ?? '',
+      bitmapWidth: resp.bitmapWidth ?? 0,
+      bitmapHeight: resp.bitmapHeight ?? 0,
+      lines: Array.isArray(resp.lines) ? resp.lines : []
+    };
+  }
+
+  public async extractText(pngBase64: string, language: SourceOcrLanguage): Promise<string> {
+    const structured = await this.extractStructured(pngBase64, language);
+    return structured.text;
+  }
+
+  /**
+   * Native Win32 GDI CopyFromScreen fallback for GPUs/drivers where Chromium
+   * desktopCapturer returns an empty or solid-black frame.
+   */
+  public async captureScreenRegionPng(
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): Promise<Buffer> {
+    const resp = await this.sendRequest(
+      {
+        cmd: 'capture',
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.max(20, Math.round(width)),
+        height: Math.max(20, Math.round(height))
+      },
+      4500
+    );
+
+    if (!resp.base64) {
+      throw new AppError(
+        'Native GDI screen capture returned empty buffer',
+        'EMPTY_CAPTURE',
+        'تعذر التقاط صورة الشاشة'
+      );
+    }
+
+    return Buffer.from(resp.base64, 'base64');
   }
 
   public dispose(): void {

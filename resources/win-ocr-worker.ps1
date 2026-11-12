@@ -1,6 +1,19 @@
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class QalamDpiNative {
+  [DllImport("user32.dll")]
+  public static extern bool SetProcessDPIAware();
+}
+'@
+  [QalamDpiNative]::SetProcessDPIAware() | Out-Null
+} catch {}
+
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
@@ -15,9 +28,6 @@ $asTaskMethods = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Ob
 $asTaskGeneric = $asTaskMethods | Where-Object {
   $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 } | Select-Object -First 1
-$asTaskAction = $asTaskMethods | Where-Object {
-  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
-} | Select-Object -First 1
 
 function Await-WinRtOp($WinRtTask, [Type]$ResultType) {
   $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
@@ -25,34 +35,74 @@ function Await-WinRtOp($WinRtTask, [Type]$ResultType) {
   return $netTask.Result
 }
 
-function Await-WinRtAction($WinRtAction) {
-  $netTask = $asTaskAction.Invoke($null, @($WinRtAction))
-  $netTask.Wait() | Out-Null
-}
-
 $engineCache = @{}
 
 function Get-OcrEngine([string]$langTag) {
-  if ($langTag -eq 'auto' -or [string]::IsNullOrWhiteSpace($langTag)) {
-    $langTag = 'en-US'
+  $cacheKey = if ([string]::IsNullOrWhiteSpace($langTag)) { 'auto' } else { $langTag }
+  if ($engineCache.ContainsKey($cacheKey)) {
+    return $engineCache[$cacheKey]
   }
-  if ($engineCache.ContainsKey($langTag)) {
-    return $engineCache[$langTag]
-  }
-  $lang = New-Object Windows.Globalization.Language($langTag)
-  if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($lang)) {
-    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+
+  $eng = $null
+  if ($cacheKey -eq 'auto') {
+    # Prefer fr-FR when installed because Latin + French diacritics recognize BOTH English and French game scripts cleanly
+    foreach ($candidate in @('fr-FR', 'en-US')) {
+      $candLang = New-Object Windows.Globalization.Language($candidate)
+      if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($candLang)) {
+        $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($candLang)
+        if ($null -ne $eng) { break }
+      }
+    }
   } else {
+    $lang = New-Object Windows.Globalization.Language($cacheKey)
+    if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($lang)) {
+      $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+    }
+  }
+
+  if ($null -eq $eng) {
     $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
   }
-  $engineCache[$langTag] = $eng
+
+  $engineCache[$cacheKey] = $eng
   return $eng
 }
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $req = $null
   try {
     $req = $line | ConvertFrom-Json
+    $cmd = if ($req.PSObject.Properties['cmd'] -and $req.cmd) { [string]$req.cmd } else { 'ocr' }
+
+    if ($cmd -eq 'capture') {
+      $cx = [int]$req.x
+      $cy = [int]$req.y
+      $cw = [Math]::Max(20, [int]$req.width)
+      $ch = [Math]::Max(20, [int]$req.height)
+
+      $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
+      $g.Dispose()
+
+      $ms = New-Object System.IO.MemoryStream
+      $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+      $b64Out = [Convert]::ToBase64String($ms.ToArray())
+      $bmp.Dispose()
+      $ms.Dispose()
+
+      $respCap = @{
+        id = $req.id
+        ok = $true
+        width = $cw
+        height = $ch
+        base64 = $b64Out
+      } | ConvertTo-Json -Compress
+      [Console]::Out.WriteLine($respCap)
+      continue
+    }
+
     $bytes = [Convert]::FromBase64String([string]$req.base64)
 
     $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
@@ -66,13 +116,39 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
     $decoder = Await-WinRtOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $softwareBitmap = Await-WinRtOp ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $bmpWidth = [int]$softwareBitmap.PixelWidth
+    $bmpHeight = [int]$softwareBitmap.PixelHeight
 
     $engine = Get-OcrEngine ([string]$req.lang)
     $ocrResult = Await-WinRtOp ($engine.RecognizeAsync($softwareBitmap)) ([Windows.Media.Ocr.OcrResult])
 
-    $linesOut = @()
+    $linesText = @()
+    $linesMeta = @()
+
     foreach ($ocrLine in $ocrResult.Lines) {
-      $linesOut += $ocrLine.Text
+      $txt = [string]$ocrLine.Text
+      $linesText += $txt
+
+      $minX = 999999.0
+      $minY = 999999.0
+      $maxR = 0.0
+      $maxB = 0.0
+      foreach ($w in $ocrLine.Words) {
+        $r = $w.BoundingRect
+        if ($r.X -lt $minX) { $minX = $r.X }
+        if ($r.Y -lt $minY) { $minY = $r.Y }
+        if (($r.X + $r.Width) -gt $maxR) { $maxR = $r.X + $r.Width }
+        if (($r.Y + $r.Height) -gt $maxB) { $maxB = $r.Y + $r.Height }
+      }
+      if ($minX -gt 900000) { $minX = 0; $minY = 0 }
+
+      $linesMeta += @{
+        text = $txt
+        x = [int][Math]::Round($minX)
+        y = [int][Math]::Round($minY)
+        w = [int][Math]::Max(0, [Math]::Round($maxR - $minX))
+        h = [int][Math]::Max(0, [Math]::Round($maxB - $minY))
+      }
     }
 
     $softwareBitmap.Dispose()
@@ -81,8 +157,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $resp = @{
       id = $req.id
       ok = $true
-      text = ($linesOut -join "`n")
-    } | ConvertTo-Json -Compress
+      text = ($linesText -join "`n")
+      bitmapWidth = $bmpWidth
+      bitmapHeight = $bmpHeight
+      lines = $linesMeta
+    } | ConvertTo-Json -Compress -Depth 4
     [Console]::Out.WriteLine($resp)
   } catch {
     $errId = if ($req -and $req.id) { $req.id } else { "unknown" }
