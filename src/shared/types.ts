@@ -63,6 +63,21 @@ export interface CaptureRegion {
   scaleFactor: number;
 }
 
+export interface OcrLineBox {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface StructuredOcrResult {
+  text: string;
+  bitmapWidth: number;
+  bitmapHeight: number;
+  lines: OcrLineBox[];
+}
+
 export interface OverlayBounds {
   x: number;
   y: number;

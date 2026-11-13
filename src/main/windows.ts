@@ -25,11 +25,6 @@ function loadRoute(win: BrowserWindow, routeHash: string): void {
   }
 }
 
-function clampZoom(zoom: number): number {
-  if (!Number.isFinite(zoom)) return 1.25;
-  return Math.max(0.85, Math.min(1.65, zoom));
-}
-
 export class WindowManager {
   private deckWindow: BrowserWindow | null = null;
   private overlayWindow: BrowserWindow | null = null;
@@ -39,7 +34,6 @@ export class WindowManager {
   private overlayHiddenForSelector = false;
   private openingSelector = false;
   private selectorBackdropDataUrl: string | null = null;
-  private currentUiZoom = 1.25;
   private readonly preloadPath: string;
   private readonly iconPath: string | undefined;
 
@@ -47,8 +41,7 @@ export class WindowManager {
     preloadPath: string,
     iconPath: string | undefined,
     private readonly onOverlayBoundsChanged: (bounds: OverlayBounds) => void,
-    private readonly onDeckClosed: () => void,
-    private readonly captureBackdropFn?: (display: Electron.Display) => Promise<string | null>
+    private readonly onDeckClosed: () => void
   ) {
     this.preloadPath = preloadPath;
     this.iconPath = iconPath;
@@ -126,8 +119,7 @@ export class WindowManager {
     return win;
   }
 
-  public applyUiZoom(zoomFactor: number): void {
-    this.currentUiZoom = clampZoom(zoomFactor);
+  public applyUiZoom(_zoomFactor: number): void {
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
       this.deckWindow.webContents.setZoomFactor(1);
     }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import type { RuntimeSnapshot } from '../shared/types';
 import './styles/tokens.css';
+import './styles/deck.css';
 import { ControlDeckView } from './views/ControlDeck/ControlDeckView';
 import { RegionSelectorView } from './views/RegionSelector/RegionSelectorView';
 import { SubtitleOverlayView } from './views/SubtitleOverlay/SubtitleOverlayView';

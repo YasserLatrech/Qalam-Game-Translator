@@ -78,7 +78,9 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
             }
           >
             <Lock size={14} />
-            <span>تثبيت للّعبة (Alt+L)</span>
+            <span>
+              تثبيت للّعبة <bdi dir="ltr">(Alt+L)</bdi>
+            </span>
           </button>
         </div>
       )}

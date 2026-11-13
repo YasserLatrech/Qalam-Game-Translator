@@ -582,8 +582,7 @@ async function bootstrap(): Promise<void> {
     },
     () => {
       app.quit();
-    },
-    (display) => screenCapture!.captureDisplayBackdropDataUrl(display)
+    }
   );
 
   service.subscribe((snapshot) => {
