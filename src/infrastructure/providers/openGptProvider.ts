@@ -1,7 +1,9 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
 import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
+import { buildTextUserPrompt } from '../../domain/promptBuilder';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AppSettings } from '../../shared/types';
+import { modelSupportsVision } from './openaiCompatProvider';
 import {
   resolveRuntimeOpenKeys,
   type ResolvedOpenKeys
@@ -9,6 +11,7 @@ import {
 import { QuickFreeProvider } from './quickFreeProvider';
 
 interface ChatCompletionEnvelope {
+  model?: string;
   choices?: Array<{
     message?: {
       content?: string | null;
@@ -22,6 +25,7 @@ interface ChatCompletionEnvelope {
 interface ChatEndpointOutcome {
   payload: AiStructuredPayload | null;
   status: number;
+  modelUsed?: string;
 }
 
 export interface OpenGptProviderOptions {
@@ -31,14 +35,17 @@ export interface OpenGptProviderOptions {
 }
 
 /**
- * Contextual GPT Game Localization Engine (`open_gpt`).
+ * Contextual GPT & Multimodal AI Vision Localization Engine (`open_gpt`).
  *
- * Works immediately out-of-the-box with zero manual setup by cascading across:
- * 1. Direct OpenAI GPT (`gpt-4.1-mini` / user model) if an OpenAI key is available
- * 2. OpenRouter (`google/gemini-2.5-flash` -> `google/gemini-2.5-flash-lite` -> `openai/gpt-4.1-mini` -> `openrouter/free`)
- *    with fast `402` credit-limit failover straight to free/public tiers
- * 3. Public Keyless Open GPT (`https://text.pollinations.ai/openai`, `openai-fast`)
- * 4. Emergency `QuickFreeProvider` safety net if offline/rate-limited
+ * Reads game subtitles directly from screen pixels using AI Vision whenever a multimodal
+ * Open Key (`openrouter`, `openai`, `gemini`, or `groq` Llama-4 Vision) is present —
+ * eliminating noisy classic OCR errors and hallucinations:
+ * 1. Direct OpenAI GPT Vision (`gpt-4.1-mini` / user model)
+ * 2. Direct Google Gemini Vision (`gemini-2.5-flash` / user model)
+ * 3. Fast OpenRouter Vision (`google/gemini-2.5-flash` -> `openai/gpt-4o-mini` -> `openrouter/free` Vision)
+ *    with tight `max_tokens: 210` and instant `402` credit failover
+ * 4. Direct Groq Vision (`meta-llama/llama-4-scout-17b-16e-instruct`)
+ * 5. Keyless Text+OCR mode only when zero Open Keys exist
  */
 export class OpenGptProvider implements AiTranslatorPort {
   public readonly id = 'open_gpt' as const;
@@ -46,6 +53,7 @@ export class OpenGptProvider implements AiTranslatorPort {
   private readonly fallbackProvider: AiTranslatorPort;
   private readonly fetchFn: typeof fetch;
   private paidOpenRouterCooldownUntil = 0;
+  private gemma4FreeCooldownUntil = 0;
   private cooledOpenRouterKey = '';
 
   constructor(options: OpenGptProviderOptions = {}) {
@@ -56,10 +64,11 @@ export class OpenGptProvider implements AiTranslatorPort {
 
   private buildOpenRouterBody(
     model: string,
-    messages: Array<{ role: string; content: string }>
+    messages: unknown[],
+    isVision = false
   ): Record<string, unknown> {
-    const supportsJsonObject = /^(?:openai|google)\//i.test(model);
     const isFreeRouter = model === 'openrouter/free' || model.includes(':free');
+    const supportsJsonObject = !isFreeRouter && /^(?:openai|google\/gemini)/i.test(model);
     const reasoning = model.includes('gemini-2.5')
       ? { effort: 'none' }
       : isFreeRouter
@@ -72,18 +81,94 @@ export class OpenGptProvider implements AiTranslatorPort {
       ...(reasoning ? { reasoning } : {}),
       ...(supportsJsonObject ? { response_format: { type: 'json_object' } } : {}),
       provider: { sort: 'latency' },
-      temperature: 0.25,
-      max_tokens: 300
+      temperature: 0.15,
+      max_tokens: isVision ? 210 : 300
     };
+  }
+
+  private getVisionFreeModels(): string[] {
+    return Date.now() < this.gemma4FreeCooldownUntil
+      ? ['openrouter/free']
+      : ['google/gemma-4-26b-a4b-it:free', 'openrouter/free'];
+  }
+
+  /**
+   * Free Vision routers sometimes dispatch onto lightweight VL models whose OCR (`original`)
+   * and scene filtering are accurate, but whose Arabic wording needs polish.
+   * Refine their Fusha localization through `fallbackProvider` while keeping the exact
+   * Vision-extracted `original`, `kind`, and `speakerOriginal`.
+   */
+  private async refineVisionOutputIfNeeded(
+    outcome: ChatEndpointOutcome,
+    isVision: boolean,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload | null> {
+    const payload = outcome.payload;
+    if (!payload) {
+      return null;
+    }
+
+    const modelUsed = outcome.modelUsed ?? '';
+    const isWeakArabicVlModel = /nemotron.*(?:nano|omni|super-vl)|liquid|dots/i.test(modelUsed);
+    if (
+      !isVision ||
+      !payload.hasDialogue ||
+      !isWeakArabicVlModel ||
+      payload.original.trim().length < 3
+    ) {
+      return payload;
+    }
+
+    try {
+      const speakerHint =
+        payload.speakerOriginal?.trim() || payload.speaker?.trim() || null;
+      const rawOriginal = payload.original.trim();
+      const origLines = rawOriginal.split(/\r?\n/);
+      const bodyToRefine =
+        speakerHint &&
+        origLines.length > 1 &&
+        origLines[0].trim().replace(/:$/, '').toLowerCase() === speakerHint.toLowerCase()
+          ? origLines.slice(1).join(' ').trim()
+          : rawOriginal;
+      const choiceTexts = payload.choices
+        .map((c) => c.original?.trim() || c.arabic.trim())
+        .filter(Boolean);
+      const choicesHint = choiceTexts.length > 0 ? choiceTexts : undefined;
+      const refinedPrompt = buildTextUserPrompt(
+        bodyToRefine || rawOriginal,
+        speakerHint,
+        choicesHint
+      );
+      const refined = await this.fallbackProvider.translateFromText(
+        refinedPrompt,
+        '',
+        settings
+      );
+      if (refined.hasDialogue && refined.arabic.trim().length > 0) {
+        return {
+          ...payload,
+          speaker: refined.speaker ?? payload.speaker,
+          arabic: refined.arabic,
+          choices: refined.choices.length > 0 ? refined.choices : payload.choices
+        };
+      }
+    } catch {
+      // Preserve verified Vision output if offline text refiner fails
+    }
+
+    return payload;
   }
 
   private async tryOpenRouterCascade(
     openrouterKey: string,
     preferredModelRaw: string,
-    messages: Array<{ role: string; content: string }>
+    messages: unknown[],
+    isVision: boolean,
+    settings: AppSettings
   ): Promise<AiStructuredPayload | null> {
     if (this.cooledOpenRouterKey !== openrouterKey) {
       this.paidOpenRouterCooldownUntil = 0;
+      this.gemma4FreeCooldownUntil = 0;
       this.cooledOpenRouterKey = openrouterKey;
     }
 
@@ -93,57 +178,80 @@ export class OpenGptProvider implements AiTranslatorPort {
     };
 
     const preferredOrModel = preferredModelRaw.trim() || 'google/gemini-2.5-flash';
+    // Skip gemini-2.5-flash-lite in Vision mode because it can enter JSON repetition loops on images
+    const safePreferred =
+      isVision &&
+      (/flash-lite/i.test(preferredOrModel) ||
+        !modelSupportsVision('openrouter', preferredOrModel))
+        ? 'google/gemini-2.5-flash'
+        : preferredOrModel;
+
     const isPreferredFree =
-      preferredOrModel === 'openrouter/free' || preferredOrModel.includes(':free');
+      safePreferred === 'openrouter/free' || safePreferred.includes(':free');
 
     const skipPaidForCooldown =
       Date.now() < this.paidOpenRouterCooldownUntil && !isPreferredFree;
 
-    const candidateModels = skipPaidForCooldown
-      ? ['openrouter/free']
-      : Array.from(
-          new Set([
-            preferredOrModel,
-            'google/gemini-2.5-flash',
-            'google/gemini-2.5-flash-lite',
-            'openai/gpt-4.1-mini'
-          ])
-        );
+    const paidList = isVision
+      ? [safePreferred, 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']
+      : [
+          safePreferred,
+          'google/gemini-2.5-flash',
+          'google/gemini-2.5-flash-lite',
+          'openai/gpt-4.1-mini'
+        ];
 
-    let triedFreeRouter = false;
+    const candidateModels = skipPaidForCooldown
+      ? isVision
+        ? this.getVisionFreeModels()
+        : ['openrouter/free']
+      : Array.from(new Set(paidList));
+
+    const triedModels = new Set<string>();
     for (const model of candidateModels) {
-      if (model === 'openrouter/free') {
-        triedFreeRouter = true;
-      }
+      triedModels.add(model);
 
       const outcome = await this.tryChatEndpoint({
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         apiKey: openrouterKey,
         extraHeaders,
-        body: this.buildOpenRouterBody(model, messages),
-        timeoutMs: 6500
+        body: this.buildOpenRouterBody(model, messages, isVision),
+        timeoutMs: isVision ? 7500 : 6500
       });
 
       if (outcome.payload) {
-        return outcome.payload;
+        return this.refineVisionOutputIfNeeded(outcome, isVision, settings);
       }
 
       if (outcome.status === 401 || outcome.status === 403) {
         break;
       }
 
+      if (outcome.status === 429 && model === 'google/gemma-4-26b-a4b-it:free') {
+        this.gemma4FreeCooldownUntil = Date.now() + 60_000;
+        continue;
+      }
+
       if (outcome.status === 402) {
-        this.paidOpenRouterCooldownUntil = Date.now() + 60_000;
-        if (!triedFreeRouter) {
+        this.paidOpenRouterCooldownUntil = Date.now() + 5 * 60_000;
+        const freeFallbacks = isVision ? this.getVisionFreeModels() : ['openrouter/free'];
+        for (const freeModel of freeFallbacks) {
+          if (triedModels.has(freeModel)) {
+            continue;
+          }
+          triedModels.add(freeModel);
           const freeOutcome = await this.tryChatEndpoint({
             endpoint: 'https://openrouter.ai/api/v1/chat/completions',
             apiKey: openrouterKey,
             extraHeaders,
-            body: this.buildOpenRouterBody('openrouter/free', messages),
-            timeoutMs: 6500
+            body: this.buildOpenRouterBody(freeModel, messages, isVision),
+            timeoutMs: isVision ? 7500 : 6500
           });
           if (freeOutcome.payload) {
-            return freeOutcome.payload;
+            return this.refineVisionOutputIfNeeded(freeOutcome, isVision, settings);
+          }
+          if (freeOutcome.status === 429 && freeModel === 'google/gemma-4-26b-a4b-it:free') {
+            this.gemma4FreeCooldownUntil = Date.now() + 60_000;
           }
         }
         break;
@@ -153,20 +261,177 @@ export class OpenGptProvider implements AiTranslatorPort {
     return null;
   }
 
-  public supportsVision(): boolean {
-    // Uses Qalam's ~40ms native WinRT OCR + spatial HUD filter + GPT contextual localization
-    return false;
+  public supportsVision(settings: AppSettings): boolean {
+    const keys = this.keyResolver(settings);
+    const groqModel =
+      settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+    return Boolean(
+      keys.openrouterKey ||
+        keys.openaiKey ||
+        keys.geminiKey ||
+        (keys.groqKey && modelSupportsVision('groq', groqModel))
+    );
   }
 
   public isConfigured(): boolean {
     return true;
   }
 
-  public async translateFromVision(): Promise<AiStructuredPayload> {
+  private async tryGeminiDirectVision(
+    geminiKey: string,
+    modelRaw: string,
+    imageBase64: string,
+    mimeType: 'image/jpeg' | 'image/png',
+    systemPrompt: string
+  ): Promise<AiStructuredPayload | null> {
+    const model = modelRaw.trim() || 'gemini-2.5-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+
+    try {
+      const response = await this.fetchFn(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: imageBase64 } },
+                {
+                  text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: 'application/json'
+          }
+        }),
+        signal: AbortSignal.timeout(7500)
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text =
+        data.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? '')
+          .join('\n')
+          .trim() ?? '';
+      if (!text) return null;
+      const parsed = parseAiStructuredResponse(text);
+      if (!parsed.hasDialogue || parsed.arabic.trim().length > 0 || parsed.choices.length > 0) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async translateFromVision(
+    imageBase64: string,
+    systemPrompt: string,
+    settings: AppSettings,
+    mimeType: 'image/jpeg' | 'image/png' = 'image/png'
+  ): Promise<AiStructuredPayload> {
+    const keys = this.keyResolver(settings);
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون هلوسة أو تخمين، وأعد JSON صالحاً فقط.'
+          },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${mimeType};base64,${imageBase64}`,
+              detail: 'high'
+            }
+          }
+        ]
+      }
+    ];
+
+    // Tier 1: Direct OpenAI GPT Vision
+    if (keys.openaiKey) {
+      const openAiModel = settings.credentials.openaiModel.trim() || 'gpt-4.1-mini';
+      const directOutcome = await this.tryChatEndpoint({
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        apiKey: keys.openaiKey,
+        body: {
+          model: openAiModel,
+          messages,
+          temperature: 0.15,
+          max_tokens: 240,
+          response_format: { type: 'json_object' }
+        },
+        timeoutMs: 7000
+      });
+      if (directOutcome.payload) {
+        return directOutcome.payload;
+      }
+    }
+
+    // Tier 2: Direct Google Gemini Vision
+    if (keys.geminiKey) {
+      const gemPayload = await this.tryGeminiDirectVision(
+        keys.geminiKey,
+        settings.credentials.geminiModel,
+        imageBase64,
+        mimeType,
+        systemPrompt
+      );
+      if (gemPayload) {
+        return gemPayload;
+      }
+    }
+
+    // Tier 3: Sub-Second OpenRouter Vision (`gemini-2.5-flash` -> `gpt-4o-mini` -> `gemma-4` / `openrouter/free`)
+    if (keys.openrouterKey) {
+      const orPayload = await this.tryOpenRouterCascade(
+        keys.openrouterKey,
+        settings.credentials.openrouterModel,
+        messages,
+        true,
+        settings
+      );
+      if (orPayload) {
+        return orPayload;
+      }
+    }
+
+    // Tier 4: Direct Groq Llama-4 Vision
+    const groqModel =
+      settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+    if (keys.groqKey && modelSupportsVision('groq', groqModel)) {
+      const groqOutcome = await this.tryChatEndpoint({
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey: keys.groqKey,
+        body: {
+          model: groqModel,
+          messages,
+          temperature: 0.15,
+          max_tokens: 220
+        },
+        timeoutMs: 6500
+      });
+      if (groqOutcome.payload) {
+        return groqOutcome.payload;
+      }
+    }
+
     throw new AppError(
-      'OpenGptProvider uses local native OCR + GPT text localization',
-      'VISION_NOT_SUPPORTED',
-      'يعمل محرّك GPT الذكي مع قارئ الشاشة المحلي السريع'
+      'All configured AI Vision endpoints failed or exceeded credit/rate limits',
+      'VISION_PROVIDER_UNAVAILABLE',
+      'تعذّرت القراءة البصرية بالذكاء الاصطناعي — تحقّق من الاتصال أو رصيد وحدّ مفتاح API'
     );
   }
 
@@ -206,7 +471,9 @@ export class OpenGptProvider implements AiTranslatorPort {
       const orPayload = await this.tryOpenRouterCascade(
         keys.openrouterKey,
         settings.credentials.openrouterModel,
-        messages
+        messages,
+        false,
+        settings
       );
       if (orPayload) {
         return orPayload;
@@ -319,7 +586,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         parsed.arabic.trim().length > 0 ||
         parsed.choices.length > 0
       ) {
-        return { payload: parsed, status: response.status };
+        return { payload: parsed, status: response.status, modelUsed: data.model };
       }
       return { payload: null, status: response.status };
     } catch {

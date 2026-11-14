@@ -5,15 +5,16 @@ import type {
 } from '../shared/types';
 import type { ContextLineSummary } from './dialogueMemory';
 
+const FUSHA_CINEMATIC_DIRECTIVE = `الأسلوب: تعريب استوديوهات ألعاب AAA باللغة العربية الفصحى المعاصرة السليمة 100%.
+- التزم بالفصحى الصافية الحية بإيقاع درامي رشيق يناسب سرعة قراءة المشهد، وممنوع تماماً استخدام أي عامية أو دارجة أو لهجة محلية (ممنوع: دلوقتي، وش، عشان، كذا، غادي، بزاف، ما نقدر).
+- راعِ مطابقة التذكير والتأنيث بدقة، وضع تشكيلاً خفيفاً عند اللبس النحوي فقط بدون مبالغة أو حشو.`;
+
 const STYLE_DIRECTIVES: Record<ArabicStyleMode, string> = {
-  cinematic_fusha: `الأسلوب: تعريب استوديوهات ألعاب AAA (بمستوى The Witcher 3 و God of War و Red Dead Redemption) بفصحى سينمائية حية 100%.
-- ممنوع الترجمة الحرفية وممنوع أي ألفاظ عامية (ممنوع دلوقتي/وش/عشان/كذا/ما نقدر): انقل المعنى الدرامي والمشاعر بإيقاع رشيق موجز يناسب سرعة قراءة الترجمة ("Stay sharp! Something's off" ← "خُذ حذرك! هناك أمرٌ مريب"، "Don't push your luck" ← "لا تتمادَ"، "We're sitting ducks!" ← "نحن هدفٌ مكشوف!").
-- ضع تشكيلاً خفيفاً ذكياً فقط عند اللبس النحوي (أنتَ/أنتِ أو الشدّة المهمة) بدون إغراق بالسكون.`,
+  cinematic_fusha: FUSHA_CINEMATIC_DIRECTIVE,
 
-  clear_fusha: `الأسلوب: فصحى معاصرة رشيقة ومباشرة جداً بأسلوب استوديوهات التعريب الاحترافية، مكثفة المعنى، خالية تماماً من الحرفية ومن أي عامية أو لهجات محلية (ممنوع كذا/ما نقدر/عشان/وش).`,
+  clear_fusha: `الأسلوب: اللغة العربية الفصحى المبسّطة والواضحة 100% بأسلوب التعريب الاحترافي السلس، خالية تماماً من الركاكة والحرفية ومن أي لهجات محلية أو عامية أو دارجة.`,
 
-  moroccan_darija: `الأسلوب: الدارجة المغربية القحّة والطبيعية 100% بالحروف العربية (بدون عرنسة/أرقام وبدون خلطها بالمشرقي أو الفصحى المتكلفة).
-- استخدم النداء المغربي "أ" فقط عند مخاطبة شخص مباشرةً ("Hey Dutch!" ← "أ داتش!"، "Watch out, Geralt!" ← "ردّ بالك أ جيرالت!")، ولا تضعه في الغائب ("Dutch says" ← "قال لينا داتش"). استعمل تراكيب مغربية أصيلة وسلسة (ردّ بالك، ما تعيّقش، واش من نيتك؟، راه باقا لداخل، دابا، ما نقدروش نبقاو هنا).`
+  moroccan_darija: FUSHA_CINEMATIC_DIRECTIVE
 };
 
 const GENRE_DIRECTIVES: Record<GameGenrePreset, string> = {
@@ -30,6 +31,7 @@ export interface PromptContextInput {
   glossary: GlossaryEntry[];
   recentContext: ContextLineSummary[];
   compactOutput?: boolean;
+  visionMode?: boolean;
 }
 
 export function buildLocalizationSystemPrompt(ctx: PromptContextInput): string {
@@ -47,8 +49,8 @@ export function buildLocalizationSystemPrompt(ctx: PromptContextInput): string {
 
   const historyBlock =
     ctx.recentContext.length > 0
-      ? `\nسياق الحوارات السابقة مباشرة (لربط الضمائر والجنس الدلالي):\n${ctx.recentContext
-          .slice(-4)
+      ? `\nسياق الجمل السابقة مباشرة (لتناسق الضمائر وجنس المتحدث فقط):\n${ctx.recentContext
+          .slice(-3)
           .map(
             (line, idx) =>
               `${idx + 1}. ${line.speakerOriginal ? `[${line.speakerOriginal}] ` : ''}"${
@@ -58,22 +60,31 @@ export function buildLocalizationSystemPrompt(ctx: PromptContextInput): string {
           .join('\n')}`
       : '';
 
-  const schemaSample = ctx.compactOutput
-    ? `{"hasDialogue":true,"kind":"dialogue","speaker":null,"speakerOriginal":null,"arabic":"الترجمة العربية الطبيعية السلسة","choices":[]}`
-    : `{"hasDialogue":true,"kind":"dialogue","speaker":null,"speakerOriginal":null,"arabic":"الترجمة العربية الطبيعية السلسة","choices":[],"original":"Original text"}`;
+  const schemaSample = ctx.visionMode
+    ? `{"hasDialogue":true,"original":"Exact visible text verbatim","speakerOriginal":null,"speaker":null,"kind":"dialogue","arabic":"الترجمة العربية السلسة","choices":[]}`
+    : ctx.compactOutput
+      ? `{"hasDialogue":true,"kind":"dialogue","speaker":null,"speakerOriginal":null,"arabic":"الترجمة العربية السلسة","choices":[]}`
+      : `{"hasDialogue":true,"kind":"dialogue","speaker":null,"speakerOriginal":null,"arabic":"الترجمة العربية السلسة","choices":[],"original":"Original text"}`;
 
-  return `أنت مخرج تعريب ودبلجة ألعاب فيديو من الدرجة المدفوعة. حوّل الحوار إلى عربية طبيعية 100% كأنها كُتبت بالعربية أصلاً، وأخرج كائن JSON صالحاً فقط.
+  const groundingDirective = ctx.visionMode
+    ? `قواعد القراءة البصرية ومنع الهلوسة (إلزامية):
+1. أعد كائن JSON واحداً صالحاً فقط { ... } بدون شرح أو markdown.
+2. انسخ في "original" الكلمات الواضحة والظاهرة فعلاً في صورة اللعبة فقط. ممنوع تماماً اختراع كلمات أو استكمال جمل غير مرئية أو تخمين حوار غير مقروء.
+3. تجاهل عدادات FPS والصحة والذخيرة والخريطة المصغرة وأزرار التحكم المنفردة المعزولة؛ وإذا خلت الصورة من حوار أو سرد أو خيارات واضحة أعد فوراً: {"hasDialogue":false} ولا تكتب اعتذاراً داخل "arabic".`
+    : `قواعد حاسمة لمنع الهلوسة:
+1. أعد كائن JSON واحد فقط { ... } بدون أي شرح أو markdown.
+2. ترجم فقط المعنى الموجود حرفياً في النص المزوّد، وممنوع تماماً إضافة جمل أو أحداث أو أسماء غير موجودة في النص.
+3. تجاهل عدادات FPS والذخيرة والرموز العشوائية وأزرار القوائم المعزولة؛ إن لم يوجد حوار واضح أعد: {"hasDialogue":false} فقط.`;
+
+  return `أنت مخرج تعريب ودبلجة ألعاب فيديو محترف. حوّل الحوار إلى عربية طبيعية 100% سلسة الفهم، وأخرج JSON صالحاً فقط.
 
 ${STYLE_DIRECTIVES[ctx.style]}
 ${GENRE_DIRECTIVES[ctx.genre]}${glossaryBlock}${historyBlock}
 
-قواعد حاسمة:
-1. أعد كائن JSON واحد فقط { ... } بدون أي شرح أو markdown.
-2. تجاهل عدادات FPS والذخيرة والرموز العشوائية وأزرار القوائم المعزولة؛ إن لم يوجد حوار/رسالة واضحة اجعل "hasDialogue": false و"arabic": "" ولا تخمّن.
-3. إذا احتوى نص OCR على خطأ حرف طفيف من خلفية اللعبة (مثل l'm بدل I'm أو كلمة ناقصة حرفاً)، صحّح فهمك من السياق بصمت وقدّم الترجمة السليمة مباشرة.
-4. افصل اسم المتحدث في "speaker" (منقحراً بالعربية) و"speakerOriginal"، ولا تكرر الاسم في بداية "arabic".
-5. أسماء الأعلام (Grace, Will, Price, Soap, Dutch, Faith, Bill, Ash, Rose, Hunter, Yennefer...) تُنقحر صوتياً (غريس، ويل، برايس، سوب، داتش، فيث، ينيفر...) ولا تُترجم حرفياً أبداً.
-6. حافظ على أزرار التحكم [RB] [E] [X] داخل "arabic" بصياغة طبيعية بدون "على" قبل الزر ("اضغط [RB] لصدّ الضربة!").
+${groundingDirective}
+4. افصل اسم المتحدث في "speaker" (منقحراً صوتياً بالعربية) و"speakerOriginal"، ولا تكرر الاسم في بداية "arabic".
+5. أسماء الأعلام الشخصية تُنقحر صوتياً بالحروف العربية ولا تُترجم بمعناها المعجمي.
+6. حافظ على أزرار التحكم داخل أقواس [RB] [E] [X] بشكل طبيعي بدون حشو ("اضغط [RB] الآن!").
 7. إذا وُجدت خيارات للاعب اجعل "kind": "choices" وضعها في "choices" كمصفوفة {"index":1,"arabic":"..."}.
 
 صيغة JSON المطلوبة:

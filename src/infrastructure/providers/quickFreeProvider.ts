@@ -21,11 +21,11 @@ interface NameCarrierPair {
 }
 
 const MALE_CARRIERS: NameCarrierPair[] = [
-  { en: 'Tariq', ar: 'طارق' },
+  { en: 'Adam', ar: 'آدم' },
+  { en: 'Omar', ar: 'عمر' },
+  { en: 'Sami', ar: 'سامي' },
   { en: 'Mazen', ar: 'مازن' },
   { en: 'Nabil', ar: 'نبيل' },
-  { en: 'Yasser', ar: 'ياسر' },
-  { en: 'Khaled', ar: 'خالد' },
   { en: 'Fares', ar: 'فارس' }
 ];
 
@@ -406,9 +406,12 @@ export class QuickFreeProvider implements AiTranslatorPort {
       }
     }
 
-    // Restore Proper Name transliterations from carriers
+    // Restore Proper Name transliterations from carriers (stripping any accidental MT parens)
     for (const sub of carrierSubstitutions) {
-      translated = translated.replace(new RegExp(escapeRegExp(sub.carrierAr), 'g'), sub.targetAr);
+      translated = translated.replace(
+        new RegExp(`\\(\\s*${escapeRegExp(sub.carrierAr)}\\s*\\)|${escapeRegExp(sub.carrierAr)}`, 'g'),
+        sub.targetAr
+      );
     }
 
     // Restore protected button tokens & glossary replacements

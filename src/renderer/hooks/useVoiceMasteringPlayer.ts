@@ -11,6 +11,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioQueueRef = useRef<VoiceAudioPayload[]>([]);
   const activeUtteranceRootIdRef = useRef<string | null>(null);
+  const finishedUtteranceRootIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let audioCtx: AudioContext | null = null;
@@ -77,6 +78,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
     const stopCurrentAudio = () => {
       audioQueueRef.current = [];
       activeUtteranceRootIdRef.current = null;
+      finishedUtteranceRootIdRef.current = null;
       const prev = audioRef.current;
       if (prev) {
         audioRef.current = null;
@@ -111,7 +113,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
       audio.volume = Math.max(0, Math.min(1, payload.volume));
 
       const chain = ensureStudioMasteringInput();
-      if (chain) {
+      if (chain && chain.ctx.state === 'running') {
         try {
           currentSourceNode = chain.ctx.createMediaElementSource(audio);
           currentSourceNode.connect(chain.input);
@@ -130,6 +132,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
         if (nextQueued) {
           playSinglePayload(nextQueued);
         } else {
+          finishedUtteranceRootIdRef.current = activeUtteranceRootIdRef.current;
           audioRef.current = null;
           activeUtteranceRootIdRef.current = null;
           setIsSpeaking(false);
@@ -144,19 +147,36 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
       });
     };
 
+    const unlockAudioContext = () => {
+      const chain = ensureStudioMasteringInput();
+      if (chain && chain.ctx.state === 'suspended') {
+        void chain.ctx.resume().catch(() => undefined);
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudioContext, { passive: true });
+    window.addEventListener('keydown', unlockAudioContext, { passive: true });
+
     const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
       if (payload.append) {
-        const rootId = activeUtteranceRootIdRef.current;
+        const activeRoot = activeUtteranceRootIdRef.current;
+        const finishedRoot = finishedUtteranceRootIdRef.current;
         if (
-          !rootId ||
-          !payload.id.startsWith(`${rootId}-part`) ||
-          !audioRef.current ||
-          audioRef.current.paused
+          activeRoot &&
+          payload.id.startsWith(`${activeRoot}-part`) &&
+          audioRef.current &&
+          !audioRef.current.paused
         ) {
+          if (!audioQueueRef.current.some((item) => item.id === payload.id)) {
+            audioQueueRef.current.push(payload);
+          }
           return;
         }
-        if (!audioQueueRef.current.some((item) => item.id === payload.id)) {
-          audioQueueRef.current.push(payload);
+        // Rescue part2 if clause 1 already finished cleanly milliseconds before clause 2 arrived
+        if (finishedRoot && payload.id.startsWith(`${finishedRoot}-part`)) {
+          finishedUtteranceRootIdRef.current = null;
+          activeUtteranceRootIdRef.current = finishedRoot;
+          playSinglePayload(payload);
+          return;
         }
         return;
       }
@@ -174,6 +194,8 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
     });
 
     return () => {
+      window.removeEventListener('pointerdown', unlockAudioContext);
+      window.removeEventListener('keydown', unlockAudioContext);
       unsubSpeak();
       unsubStop();
       stopCurrentAudio();

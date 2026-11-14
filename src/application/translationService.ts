@@ -25,6 +25,7 @@ import {
   type ExtractedGameDialogue,
   extractCleanGameDialogue,
   hasReadableDialogueText,
+  isInvalidOrHallucinatedVisionOutput,
   splitSpeakerFromOcrText
 } from '../domain/dialogueExtractor';
 import { DialogueContextMemory } from '../domain/dialogueMemory';
@@ -123,6 +124,8 @@ export class TranslationService {
   private lastActiveSource: DedupSourceSnapshot | null = null;
   private lastPublishedEntry: PublishedEntryRecord | null = null;
   private directOcrBlockedUntil = 0;
+  private runGeneration = 0;
+  private visionCooldownUntil = 0;
 
   private readonly memory = new DialogueContextMemory(8, 120);
   private readonly stability = new FrameStabilityDetector({
@@ -147,8 +150,18 @@ export class TranslationService {
     }
   }
 
+  private normalizeFushaStyle(
+    style: AppSettings['arabicStyle']
+  ): AppSettings['arabicStyle'] {
+    return style === 'moroccan_darija' ? 'cinematic_fusha' : style;
+  }
+
   public async initialize(): Promise<void> {
-    this.settings = await this.configStore.load();
+    const loaded = await this.configStore.load();
+    this.settings = {
+      ...loaded,
+      arabicStyle: this.normalizeFushaStyle(loaded.arabicStyle)
+    };
   }
 
   public subscribe(listener: SnapshotListener): () => void {
@@ -214,35 +227,50 @@ export class TranslationService {
   }
 
   public async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    const resolvedPatch: Partial<AppSettings> = {
+      ...patch,
+      ...(patch.arabicStyle !== undefined
+        ? { arabicStyle: this.normalizeFushaStyle(patch.arabicStyle) }
+        : {})
+    };
     const styleChanged =
-      patch.arabicStyle !== undefined && patch.arabicStyle !== this.settings.arabicStyle;
+      resolvedPatch.arabicStyle !== undefined &&
+      resolvedPatch.arabicStyle !== this.settings.arabicStyle;
     const providerChanged =
-      patch.activeProvider !== undefined &&
-      patch.activeProvider !== this.settings.activeProvider;
+      resolvedPatch.activeProvider !== undefined &&
+      resolvedPatch.activeProvider !== this.settings.activeProvider;
+    const credentialsChanged = resolvedPatch.credentials !== undefined;
 
     this.settings = {
       ...this.settings,
-      ...patch,
+      ...resolvedPatch,
+      arabicStyle: this.normalizeFushaStyle(
+        resolvedPatch.arabicStyle ?? this.settings.arabicStyle
+      ),
       credentials: {
         ...this.settings.credentials,
-        ...(patch.credentials ?? {})
+        ...(resolvedPatch.credentials ?? {})
       },
       appearance: {
         ...this.settings.appearance,
-        ...(patch.appearance ?? {})
+        ...(resolvedPatch.appearance ?? {})
       },
       voice: {
         ...this.settings.voice,
-        ...(patch.voice ?? {})
+        ...(resolvedPatch.voice ?? {})
       },
       hotkeys: {
         ...this.settings.hotkeys,
-        ...(patch.hotkeys ?? {})
+        ...(resolvedPatch.hotkeys ?? {})
       },
-      glossary: patch.glossary ?? this.settings.glossary
+      glossary: resolvedPatch.glossary ?? this.settings.glossary
     };
 
-    if (styleChanged || providerChanged || patch.captureRegion !== undefined) {
+    if (providerChanged || credentialsChanged) {
+      this.visionCooldownUntil = 0;
+    }
+
+    if (styleChanged || providerChanged || resolvedPatch.captureRegion !== undefined) {
       this.resetRepeatTracking();
     }
 
@@ -268,8 +296,12 @@ export class TranslationService {
   public setAutoWatchingState(active: boolean): void {
     this.isAutoWatching = active;
     if (!active) {
+      this.runGeneration += 1;
       this.stability.reset();
-      if (this.overlayState.status === 'stabilizing') {
+      if (
+        this.overlayState.status === 'stabilizing' ||
+        this.overlayState.status === 'translating'
+      ) {
         this.overlayState = this.overlayState.current
           ? { status: 'ready', current: this.overlayState.current }
           : { status: 'idle', current: null };
@@ -279,12 +311,17 @@ export class TranslationService {
   }
 
   public clearContextMemory(): void {
+    this.runGeneration += 1;
     this.memory.clear();
     this.history = [];
     this.lastCaptureDataUrl = null;
     this.resetRepeatTracking();
     this.overlayState = { status: 'idle', current: null };
     this.notify();
+  }
+
+  private isStaleRun(reqGen: number): boolean {
+    return reqGen !== this.runGeneration;
   }
 
   private resolveProvider(): AiTranslatorPort {
@@ -381,26 +418,11 @@ export class TranslationService {
       const grid = computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height);
       this.stability.markTranslated(grid);
 
-      if (this.localOcr.extractStructured) {
-        ocrData = await this.localOcr.extractStructured(
-          frame.pngBase64,
-          this.settings.sourceLanguage
-        );
-      } else {
-        const plain = await this.localOcr.extractText(
-          frame.pngBase64,
-          this.settings.sourceLanguage
-        );
-        return {
-          extracted: extractCleanGameDialogue(
-            plain,
-            this.settings.sourceLanguage,
-            this.settings.captureRegion === null
-          ),
-          previewDataUrl,
-          supportsMultiPass: false
-        };
-      }
+      return {
+        extracted: await this.extractOcrFromPng(frame.pngBase64),
+        previewDataUrl,
+        supportsMultiPass: this.localOcr.extractStructured !== undefined
+      };
     }
 
     return {
@@ -412,6 +434,18 @@ export class TranslationService {
       previewDataUrl,
       supportsMultiPass: true
     };
+  }
+
+  private async extractOcrFromPng(pngBase64: string): Promise<ExtractedGameDialogue> {
+    const raw: StructuredOcrResult | string = this.localOcr.extractStructured
+      ? await this.localOcr.extractStructured(pngBase64, this.settings.sourceLanguage)
+      : await this.localOcr.extractText(pngBase64, this.settings.sourceLanguage);
+
+    return extractCleanGameDialogue(
+      raw,
+      this.settings.sourceLanguage,
+      this.settings.captureRegion === null
+    );
   }
 
   private findUninterruptedRepeat(
@@ -446,18 +480,21 @@ export class TranslationService {
     }
 
     this.isBusyTranslating = true;
+    const reqGen = this.runGeneration;
     const startedAt = Date.now();
     const previousCurrent = this.overlayState.current;
 
     try {
       const provider = this.resolveProvider();
-      const usesVision = provider.supportsVision(this.settings);
+      const usesVision =
+        provider.supportsVision(this.settings) && Date.now() >= this.visionCooldownUntil;
       const systemPrompt = buildLocalizationSystemPrompt({
         style: this.settings.arabicStyle,
         genre: this.settings.gameGenre,
         glossary: this.settings.glossary,
         recentContext: this.memory.getRecentContext(),
-        compactOutput: !usesVision
+        compactOutput: !usesVision,
+        visionMode: usesVision
       });
 
       let payload: AiStructuredPayload;
@@ -472,23 +509,117 @@ export class TranslationService {
         this.notify();
 
         const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion);
+        if (this.isStaleRun(reqGen)) {
+          return null;
+        }
         this.lastCaptureDataUrl = frame.dataUrl;
         const grid = computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height);
         this.stability.markTranslated(grid);
 
-        payload = await provider.translateFromVision(
-          frame.pngBase64,
-          systemPrompt,
-          this.settings
-        );
+        const visionImage = frame.visionJpegBase64 ?? frame.pngBase64;
+        const visionMime = frame.visionJpegBase64 ? 'image/jpeg' : 'image/png';
+        try {
+          payload = await provider.translateFromVision(
+            visionImage,
+            systemPrompt,
+            this.settings,
+            visionMime
+          );
+        } catch (visionErr) {
+          if (!this.settings.autoFallbackToFree || this.isStaleRun(reqGen)) {
+            throw visionErr;
+          }
+
+          let fallbackExtracted: ExtractedGameDialogue;
+          try {
+            fallbackExtracted = await this.extractOcrFromPng(frame.pngBase64);
+          } catch {
+            throw visionErr;
+          }
+
+          this.visionCooldownUntil = Date.now() + 90_000;
+          if (this.isStaleRun(reqGen)) {
+            return null;
+          }
+          if (!hasReadableDialogueText(fallbackExtracted)) {
+            this.clearActiveDialogue();
+            return null;
+          }
+
+          const fbRepeat = this.findUninterruptedRepeat(
+            fallbackExtracted,
+            isFromAutoWatch,
+            previousCurrent
+          );
+          if (fbRepeat) {
+            this.lastActiveSource = toDedupSourceSnapshot(
+              fallbackExtracted,
+              this.settings.arabicStyle
+            );
+            this.overlayState = { status: 'ready', current: fbRepeat };
+            this.notify();
+            return fbRepeat;
+          }
+
+          activeSourceSnap = toDedupSourceSnapshot(
+            fallbackExtracted,
+            this.settings.arabicStyle
+          );
+          const fbPrompt = buildTextUserPrompt(
+            fallbackExtracted.bodyText,
+            fallbackExtracted.speakerHint,
+            fallbackExtracted.choicesHint
+          );
+          const textSystemPrompt = buildLocalizationSystemPrompt({
+            style: this.settings.arabicStyle,
+            genre: this.settings.gameGenre,
+            glossary: this.settings.glossary,
+            recentContext: this.memory.getRecentContext(),
+            compactOutput: true,
+            visionMode: false
+          });
+          try {
+            payload = await provider.translateFromText(fbPrompt, textSystemPrompt, this.settings);
+          } catch (textErr) {
+            const quickFree = this.providerMap.get('quick_free');
+            if (quickFree && quickFree !== provider) {
+              payload = await quickFree.translateFromText(
+                fbPrompt,
+                textSystemPrompt,
+                this.settings
+              );
+            } else {
+              throw textErr;
+            }
+          }
+          if (!payload.original) {
+            payload.original = buildLookupKeyFromExtracted(fallbackExtracted);
+          }
+          if (!payload.speakerOriginal && fallbackExtracted.speakerHint) {
+            payload.speakerOriginal = fallbackExtracted.speakerHint;
+          }
+          this.lastActiveSource = activeSourceSnap;
+        }
+        if (this.isStaleRun(reqGen)) {
+          return null;
+        }
       } else {
         let activeSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
+        if (this.isStaleRun(reqGen)) {
+          return null;
+        }
 
         // If no readable text on first pass, wait briefly once on Auto-Watch in case of a 1-frame subtitle flicker
         if (!hasReadableDialogueText(activeSnap.extracted)) {
           if (isFromAutoWatch && previousCurrent && activeSnap.supportsMultiPass) {
             await delay(105);
+            if (this.isStaleRun(reqGen)) {
+              return null;
+            }
             activeSnap = await this.readSingleOcrSnapshot(false);
+            if (this.isStaleRun(reqGen)) {
+              return null;
+            }
           }
           if (!hasReadableDialogueText(activeSnap.extracted)) {
             if (activeSnap.previewDataUrl) {
@@ -532,7 +663,13 @@ export class TranslationService {
 
           for (let check = 0; check < maxChecks; check++) {
             await delay(check === 0 ? 78 : 92);
+            if (this.isStaleRun(reqGen)) {
+              return null;
+            }
             const nextSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
+            if (this.isStaleRun(reqGen)) {
+              return null;
+            }
             if (!hasReadableDialogueText(nextSnap.extracted)) {
               this.clearActiveDialogue();
               return null;
@@ -648,6 +785,9 @@ export class TranslationService {
           systemPrompt,
           this.settings
         );
+        if (this.isStaleRun(reqGen)) {
+          return null;
+        }
         if (!payload.original) {
           payload.original = lookupKey;
         }
@@ -657,12 +797,18 @@ export class TranslationService {
         this.lastActiveSource = activeSourceSnap;
       }
 
-      if (!payload.hasDialogue || (!payload.arabic.trim() && payload.choices.length === 0)) {
+      if (
+        isInvalidOrHallucinatedVisionOutput(
+          payload,
+          this.settings.sourceLanguage,
+          this.settings.captureRegion === null
+        )
+      ) {
         this.clearActiveDialogue();
         return null;
       }
 
-      if (provider.supportsVision(this.settings) && payload.original) {
+      if (usesVision && payload.original && !activeSourceSnap) {
         const visionExtracted: ExtractedGameDialogue = {
           speakerHint: payload.speakerOriginal ?? payload.speaker ?? null,
           bodyText: payload.original,

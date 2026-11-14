@@ -50,7 +50,7 @@ export const ARABIC_VOICES: ReadonlyArray<{
 }> = [
   {
     id: 'ar-JO-SanaNeural',
-    label: 'سَناء HD — روائي دافئ وحنون (مُوصى به)'
+    label: 'سَناء HD — فصحى روائية دافئة (مُوصى به)'
   },
   {
     id: 'ar-BH-LailaNeural',
@@ -110,9 +110,9 @@ export const PROVIDER_CARDS: ReadonlyArray<{
 }> = [
   {
     id: 'open_gpt',
-    title: 'المحرّك الذكي السريع (Open Keys)',
-    badge: 'أقل من ثانية',
-    desc: 'تعريب ألعاب سينمائي طبيعي 100% بسرعة فائقة (~0.7 ثانية) عبر Gemini 2.5 Flash و GPT-4.1 mini بمفاتيحك المفتوحة تلقائياً.'
+    title: 'المحرّك البصري الذكي (AI Vision)',
+    badge: 'بدون OCR عادي',
+    desc: 'يقرأ شاشة اللعبة ويفهمها ويترجمها مباشرةً بالذكاء الاصطناعي في خطوة واحدة بدون أخطاء أو هلوسة القارئ التقليدي.'
   },
   {
     id: 'openai',
@@ -224,7 +224,6 @@ export const ARABIC_STYLE_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { id: 'cinematic_fusha', label: 'فصحى سينمائية' },
-  { id: 'moroccan_darija', label: 'دارجة مغربية' },
   { id: 'clear_fusha', label: 'فصحى مبسّطة' }
 ];
 

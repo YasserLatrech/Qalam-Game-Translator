@@ -97,7 +97,54 @@ const NON_NAME_CAPITALIZED_WORDS = new Set([
   'at',
   'to',
   'for',
-  'from'
+  'from',
+  // Common UI / choice action verbs and RPG item nouns (prevent Title-Case choice transliteration bugs)
+  'draw',
+  'drink',
+  'open',
+  'close',
+  'use',
+  'equip',
+  'check',
+  'read',
+  'save',
+  'load',
+  'continue',
+  'retry',
+  'skip',
+  'exit',
+  'quit',
+  'back',
+  'cancel',
+  'confirm',
+  'accept',
+  'refuse',
+  'attack',
+  'defend',
+  'search',
+  'inspect',
+  'talk',
+  'speak',
+  'sword',
+  'blade',
+  'potion',
+  'shield',
+  'armor',
+  'key',
+  'door',
+  'gate',
+  'cat',
+  'silver',
+  'iron',
+  'steel',
+  'gold',
+  'map',
+  'menu',
+  'game',
+  'quest',
+  'journal',
+  'power',
+  'grid'
 ]);
 
 const SENTENCE_STARTER_NON_NAMES = new Set([
@@ -529,6 +576,12 @@ export function extractProperNamesFromDialogue(
   const found = new Set<string>();
   const knownLower = new Set(Array.from(knownNames, (n) => n.toLowerCase()));
 
+  // When >= 80% of 3+ words are Title-Case (e.g. player choices or UI banners like
+  // "Draw Silver Sword"), capitalization loses its proper-noun signal; only match known names.
+  const alphaWords = repairedText.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
+  const capWordsCount = alphaWords.filter((w) => /^[A-ZÀ-Ý]/.test(w)).length;
+  const isTitleCaseBanner = alphaWords.length >= 3 && capWordsCount / alphaWords.length >= 0.8;
+
   // Match Title-Case words (1 or 2 consecutive Title-Case words like "Arthur Morgan")
   const wordRegex = /\b([A-ZÀ-Ý][a-zà-ÿ'’-]{1,22})(?:\s+([A-ZÀ-Ý][a-zà-ÿ'’-]{1,22}))?\b/g;
   let match: RegExpExecArray | null;
@@ -540,6 +593,20 @@ export function extractProperNamesFromDialogue(
 
     const cleanFirst = rawFirst.replace(/['’]s$/i, '');
     const firstLower = cleanFirst.toLowerCase();
+
+    if (isTitleCaseBanner) {
+      if (knownLower.has(firstLower) || EXACT_PHONETIC_OVERRIDES[firstLower]) {
+        found.add(cleanFirst);
+      }
+      if (rawSecond) {
+        const cleanSecOnly = rawSecond.replace(/['’]s$/i, '');
+        const secLower = cleanSecOnly.toLowerCase();
+        if (knownLower.has(secLower) || EXACT_PHONETIC_OVERRIDES[secLower]) {
+          found.add(cleanSecOnly);
+        }
+      }
+      continue;
+    }
 
     const atStart = isSentenceStartBefore(repairedText, startIdx);
 

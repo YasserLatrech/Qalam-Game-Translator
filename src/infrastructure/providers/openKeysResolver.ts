@@ -133,7 +133,7 @@ export function describeOpenGptStatus(settings: AppSettings): OpenGptStatusInfo 
   if (hasOpenAiKey) {
     const model = settings.credentials.openaiModel.trim() || 'gpt-4.1-mini';
     return {
-      activeTierLabel: `OpenAI ${model} (مفتاح نشط)`,
+      activeTierLabel: `OpenAI Vision (${model})`,
       hasOpenAiKey,
       hasOpenRouterKey
     };
@@ -145,7 +145,7 @@ export function describeOpenGptStatus(settings: AppSettings): OpenGptStatusInfo 
       .replace(/^(?:openai|google|anthropic|meta-llama)\//i, '')
       .toUpperCase();
     return {
-      activeTierLabel: `${shortName} فائق السرعة (Open Keys)`,
+      activeTierLabel: `${shortName} — قراءة بصرية AI مباشرة`,
       hasOpenAiKey,
       hasOpenRouterKey
     };

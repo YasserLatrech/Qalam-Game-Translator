@@ -519,4 +519,133 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(recovered?.fromCache).toBe(false);
     expect(recovered?.arabicRaw).toBe('اثبت على أعصابك حتى ينبلج الفجر.');
   });
+
+  it('discards stale in-flight Vision results cleanly when auto-watch pauses or context resets, and blocks meta-refusals in Text mode', async () => {
+    const mocks = createMocks({
+      activeProvider: 'gemini',
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        geminiApiKey: 'test-gemini-key'
+      }
+    });
+
+    type VisionReturn = Awaited<ReturnType<AiTranslatorPort['translateFromVision']>>;
+    const visionResolvers: Array<(val: VisionReturn) => void> = [];
+    mocks.geminiMock.translateFromVision = vi.fn(
+      () =>
+        new Promise<VisionReturn>((resolve) => {
+          visionResolvers.push(resolve);
+        })
+    );
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      mocks.localOcr,
+      mocks.providers
+    );
+    await service.initialize();
+
+    const publishedSpy = vi.fn();
+    service.onDialoguePublished(publishedSpy);
+
+    // Case A: Auto-watch pauses mid-flight -> late Vision result must be ignored cleanly
+    service.setAutoWatchingState(true);
+    const inFlightAuto = service.translateCurrentScreen(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    service.setAutoWatchingState(false);
+
+    expect(service.getSnapshot().overlayState.status).toBe('idle');
+    visionResolvers[0]?.({
+      hasDialogue: true,
+      kind: 'dialogue',
+      speaker: 'جيرالت',
+      speakerOriginal: 'Geralt',
+      arabic: 'لن تنجو بهذه السهولة.',
+      choices: [],
+      original: 'You will not survive this easily.'
+    });
+    const staleAutoResult = await inFlightAuto;
+    expect(staleAutoResult).toBeNull();
+    expect(publishedSpy).not.toHaveBeenCalled();
+
+    // Case B: clearContextMemory() fires mid-flight -> late Vision result is discarded
+    const inFlightManual = service.translateCurrentScreen(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    service.clearContextMemory();
+
+    visionResolvers[1]?.({
+      hasDialogue: true,
+      kind: 'dialogue',
+      speaker: 'جيرالت',
+      speakerOriginal: 'Geralt',
+      arabic: 'استعد للمعركة!',
+      choices: [],
+      original: 'Prepare for battle!'
+    });
+    const staleManualResult = await inFlightManual;
+    expect(staleManualResult).toBeNull();
+    expect(publishedSpy).not.toHaveBeenCalled();
+    expect(service.getSnapshot().overlayState.status).toBe('idle');
+
+    // Case C: Text fallback meta-refusal ("لا يوجد حوار") is blocked uniformly at post-AI gate
+    await service.updateSettings({ activeProvider: 'quick_free' });
+    mocks.quickFreeMock.translateFromText = vi.fn(async () => ({
+      hasDialogue: true,
+      kind: 'dialogue' as const,
+      speaker: null,
+      speakerOriginal: null,
+      arabic: 'لا يوجد حوار في هذه اللقطة.',
+      choices: [],
+      original: 'Hold [RB] to parry incoming strikes!'
+    }));
+
+    const textRefusalRes = await service.translateCurrentScreen(false);
+    expect(textRefusalRes).toBeNull();
+    expect(service.getSnapshot().overlayState.current).toBeNull();
+  });
+
+  it('coerces legacy darija to Fusha and gracefully falls back from exhausted AI Vision onto OCR+Text without crashing', async () => {
+    const mocks = createMocks({
+      activeProvider: 'gemini',
+      arabicStyle: 'moroccan_darija',
+      autoFallbackToFree: true,
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        geminiApiKey: 'test-key'
+      }
+    });
+
+    mocks.geminiMock.translateFromVision = vi.fn(async () => {
+      throw new Error('429 rate limited');
+    });
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      mocks.localOcr,
+      mocks.providers
+    );
+    await service.initialize();
+    expect(service.getSettings().arabicStyle).toBe('cinematic_fusha');
+
+    await service.updateSettings({ arabicStyle: 'moroccan_darija' });
+    expect(service.getSettings().arabicStyle).toBe('cinematic_fusha');
+
+    const res = await service.translateCurrentScreen(false);
+    expect(res).not.toBeNull();
+    expect(res?.arabicRaw).toContain('اضغط باستمرار');
+    expect(mocks.geminiMock.translateFromVision).toHaveBeenCalledTimes(1);
+    expect(mocks.localOcr.extractText).toHaveBeenCalledTimes(1);
+    expect(mocks.geminiMock.translateFromText).toHaveBeenCalledTimes(1);
+
+    // Subsequent call within Vision cooldown skips broken Vision directly into OCR+Text
+    await service.updateSettings({ gameGenre: 'action_scifi' });
+    mocks.localOcr.extractText = vi.fn(async () => 'ELLIE:\nKeep your head down!');
+    await service.translateCurrentScreen(false);
+    expect(mocks.geminiMock.translateFromVision).toHaveBeenCalledTimes(1);
+    expect(mocks.geminiMock.translateFromText).toHaveBeenCalledTimes(2);
+  });
 });

@@ -65,6 +65,10 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
     expect(transliterateLatinNameToArabic('Dutch')).toBe('داتش');
     expect(transliterateLatinNameToArabic('Captain Price')).toBe('الكابتن برايس');
     expect(transliterateLatinNameToArabic('Faith')).toBe('فيث');
+
+    expect(extractProperNamesFromDialogue('Draw Silver Sword')).toEqual([]);
+    expect(extractProperNamesFromDialogue('Drink Cat Potion')).toEqual([]);
+    expect(extractProperNamesFromDialogue('Talk To Vesemir')).toEqual(['Vesemir']);
   });
 
   it('normalizes Arabic periods, ellipses, and commas cleanly and keeps trailing period outside Latin LRI', () => {

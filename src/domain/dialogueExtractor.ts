@@ -369,3 +369,64 @@ export function splitSpeakerFromOcrText(rawOcr: string): {
   const res = extractCleanGameDialogue(rawOcr, 'auto');
   return { speakerHint: res.speakerHint, bodyText: res.bodyText };
 }
+
+const META_REFUSAL_PATTERNS = [
+  /لا يوجد (?:نص|حوار|ترجمة|كلام)/i,
+  /(?:الصورة|المشهد) (?:فارغ|فارغة|لا يحتو|لا تتضمن)/i,
+  /لم (?:يتم العثور|أجد|يظهر) (?:على )?(?:أي )?(?:نص|حوار)/i,
+  /الترجمة العربية السلسة/i,
+  /الترجمة العربية الطبيعية السلسة/i,
+  /\bno\s+(?:visible\s+)?(?:dialogue|text|subtitles?)\b/i,
+  /\bi\s+(?:cannot|can't|unable)\s+(?:see|read|extract)\b/i
+];
+
+/**
+ * Guards AI Vision responses against prompt leakage, meta-refusal messages,
+ * ungrounded empty-original hallucinations, and pure HUD telemetry strings (FPS/HP/keys).
+ */
+export function isInvalidOrHallucinatedVisionOutput(
+  payload: {
+    hasDialogue: boolean;
+    arabic: string;
+    original: string;
+    choices: ReadonlyArray<unknown>;
+  },
+  sourceLanguage: SourceOcrLanguage,
+  isFullScreenFallbackRegion: boolean
+): boolean {
+  if (!payload.hasDialogue) {
+    return true;
+  }
+
+  const arabicTrimmed = payload.arabic.trim();
+  const hasChoices = payload.choices.length > 0;
+  if (!arabicTrimmed && !hasChoices) {
+    return true;
+  }
+
+  if (META_REFUSAL_PATTERNS.some((rx) => rx.test(arabicTrimmed))) {
+    return true;
+  }
+
+  if (!hasChoices && !REAL_WORD_RX.test(arabicTrimmed)) {
+    return true;
+  }
+
+  // Enforce visual grounding: if no dialogue choices exist, Vision must report readable source text
+  const origTrimmed = payload.original.trim();
+  if (!hasChoices) {
+    if (!REAL_WORD_RX.test(origTrimmed)) {
+      return true;
+    }
+    const checked = extractCleanGameDialogue(
+      origTrimmed,
+      sourceLanguage,
+      isFullScreenFallbackRegion
+    );
+    if (!hasReadableDialogueText(checked)) {
+      return true;
+    }
+  }
+
+  return false;
+}

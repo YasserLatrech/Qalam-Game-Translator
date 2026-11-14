@@ -36,6 +36,9 @@ export class JsonConfigStore implements ConfigStorePort {
         if (data.activeProvider === 'gemini' && !data.credentials.geminiApiKey.trim()) {
           data.activeProvider = 'open_gpt';
         }
+        if (data.arabicStyle === 'moroccan_darija') {
+          data.arabicStyle = 'cinematic_fusha';
+        }
         if (data.watchIntervalMs === 450) {
           data.watchIntervalMs = 260;
         }

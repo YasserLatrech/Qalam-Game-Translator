@@ -134,24 +134,37 @@ export function prepareArabicSpeechText(
   readChoices = false
 ): string {
   let clean = arabicText
-    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F\u0670]/g, '')
-    .replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, ' ')
+    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F\u200B\u200C\u200D\uFEFF\u0670]/g, '')
+    .replace(/\[[A-Za-z0-9+_/\-\s]{1,24}\]/g, ' ')
+    .replace(/\([A-Za-z][A-Za-z\s]{1,22}\)/g, ' ')
+    .replace(/[*_`~«»"]+/g, ' ')
     .replace(/\s*(?:—|--)\s*/g, '، ')
+    .replace(/\s*(?:\.{2,}|…)\s*/g, '، ')
+    .replace(/[!！]{2,}/g, '!')
+    .replace(/[؟?]{2,}/g, '؟')
+    .replace(/[،]{2,}/g, '،')
+    .replace(/^\s*[•▪–—-]+\s*/g, '')
     .replace(/\s{2,}/g, ' ')
+    .replace(/^[،\s]+|[،\s]+$/g, (m) => (m.includes('،') ? '' : m))
     .trim();
 
   if (readChoices && choices.length > 0) {
     const choiceText = choices
       .map((c) =>
         c.arabic
-          .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F]/g, '')
-          .replace(/\[[A-Za-z0-9+_/\-\s]{1,14}\]/g, ' ')
+          .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F\u200B\u200C\u200D\uFEFF]/g, '')
+          .replace(/\[[A-Za-z0-9+_/\-\s]{1,24}\]/g, ' ')
+          .replace(/^\s*(?:\d+\s*[.)\-:]\s*)/, '')
           .trim()
       )
       .filter(Boolean)
-      .join(' ، أو ');
+      .join('، أو ');
     if (choiceText) {
-      clean = clean ? `${clean} ... ${choiceText}` : choiceText;
+      clean = clean
+        ? /[.!؟]$/.test(clean)
+          ? `${clean} ${choiceText}`
+          : `${clean}. ${choiceText}`
+        : choiceText;
     }
   }
 
@@ -159,22 +172,35 @@ export function prepareArabicSpeechText(
 }
 
 /**
- * Splits multi-clause Arabic dialogue into [firstClause, remainder] when longer than ~58 chars
- * so Clause 1 begins playing in ~500ms while Clause 2 synthesizes in the background!
+ * Splits long multi-sentence Arabic dialogue into [firstSentence, remainder] cleanly on sentence
+ * boundaries (and only on commas for 105+ char lines) so Clause 1 starts fast while preserving natural prosody.
  */
 export function splitArabicIntoSmoothClauses(text: string): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   if (trimmed.length <= 58) return [trimmed];
 
-  const searchSlice = trimmed.slice(14, 72);
-  const pauseMatch = searchSlice.match(/(?:\.{3}|[.!؟،؛])\s+/);
-  if (pauseMatch && pauseMatch.index !== undefined) {
-    const splitAt = 14 + pauseMatch.index + pauseMatch[0].length;
+  const sentenceSlice = trimmed.slice(14, 96);
+  const sentenceMatch = sentenceSlice.match(/(?:\.{3}|[.!؟])\s+/);
+  if (sentenceMatch && sentenceMatch.index !== undefined) {
+    const splitAt = 14 + sentenceMatch.index + sentenceMatch[0].length;
     const first = trimmed.slice(0, splitAt).trim();
     const rest = trimmed.slice(splitAt).trim();
     if (first.length >= 12 && rest.length >= 8) {
       return [first, rest];
+    }
+  }
+
+  if (trimmed.length > 105) {
+    const commaSlice = trimmed.slice(24, 96);
+    const commaMatch = commaSlice.match(/[،؛]\s+/);
+    if (commaMatch && commaMatch.index !== undefined) {
+      const splitAt = 24 + commaMatch.index + commaMatch[0].length;
+      const first = trimmed.slice(0, splitAt).trim();
+      const rest = trimmed.slice(splitAt).trim();
+      if (first.length >= 16 && rest.length >= 10) {
+        return [first, rest];
+      }
     }
   }
 

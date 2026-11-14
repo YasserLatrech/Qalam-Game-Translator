@@ -18,6 +18,7 @@ export interface BitmapFrame {
 
 export interface CapturedFrame extends BitmapFrame {
   pngBase64: string;
+  visionJpegBase64?: string;
   dataUrl: string;
 }
 
@@ -48,9 +49,10 @@ export interface AiTranslatorPort {
   supportsVision(settings: AppSettings): boolean;
   isConfigured(settings: AppSettings): boolean;
   translateFromVision(
-    pngBase64: string,
+    imageBase64: string,
     systemPrompt: string,
-    settings: AppSettings
+    settings: AppSettings,
+    mimeType?: 'image/jpeg' | 'image/png'
   ): Promise<AiStructuredPayload>;
   translateFromText(
     userPrompt: string,

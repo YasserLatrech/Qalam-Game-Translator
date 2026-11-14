@@ -70,9 +70,10 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
   }
 
   public async translateFromVision(
-    pngBase64: string,
+    imageBase64: string,
     systemPrompt: string,
-    settings: AppSettings
+    settings: AppSettings,
+    mimeType: 'image/jpeg' | 'image/png' = 'image/png'
   ): Promise<AiStructuredPayload> {
     const model = this.cfg.getModel(settings);
     const messages = [
@@ -82,19 +83,20 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
         content: [
           {
             type: 'text',
-            text: 'اقرأ حوار اللعبة الظاهر في الصورة وترجمه إلى العربية وفق التعليمات، وأعد JSON صالحاً فقط.'
+            text: 'اقرأ الحوار الواضح الظاهر في الصورة فقط وترجمه إلى العربية بدون هلوسة أو تخمين، وأعد JSON صالحاً فقط.'
           },
           {
             type: 'image_url',
             image_url: {
-              url: `data:image/png;base64,${pngBase64}`
+              url: `data:${mimeType};base64,${imageBase64}`,
+              detail: 'high'
             }
           }
         ]
       }
     ];
 
-    return this.sendChatCompletion(model, messages, settings);
+    return this.sendChatCompletion(model, messages, settings, true);
   }
 
   public async translateFromText(
@@ -108,13 +110,14 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
       { role: 'user', content: userPrompt }
     ];
 
-    return this.sendChatCompletion(model, messages, settings);
+    return this.sendChatCompletion(model, messages, settings, false);
   }
 
   private async sendChatCompletion(
     model: string,
     messages: unknown[],
-    settings: AppSettings
+    settings: AppSettings,
+    isVision = false
   ): Promise<AiStructuredPayload> {
     const endpoint = this.cfg.getEndpoint(settings);
     const apiKey = this.cfg.getApiKey(settings).trim();
@@ -130,8 +133,8 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
     const body: Record<string, unknown> = {
       model,
       messages,
-      temperature: 0.25,
-      max_tokens: 460
+      temperature: 0.15,
+      max_tokens: isVision ? 230 : 320
     };
 
     if (

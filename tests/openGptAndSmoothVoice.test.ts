@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parseAiStructuredResponse } from '../src/domain/arabicFormatter';
+import { isInvalidOrHallucinatedVisionOutput } from '../src/domain/dialogueExtractor';
 import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
@@ -126,6 +127,13 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     const speech = prepareArabicSpeechText('انتبه — الفخّ أمامك يا جِيرَالْت!');
     expect(speech).toBe('انتبه، الفخّ أمامك يا جِيرَالْت!');
 
+    const cleanSpeech = prepareArabicSpeechText(
+      '(whispers) *توقّف*... لا تتحرّك!! [Hold LT]',
+      [{ index: 1, arabic: '1. تقدّم بهدوء' }],
+      true
+    );
+    expect(cleanSpeech).toBe('توقّف، لا تتحرّك! تقدّم بهدوء');
+
     const clauses = splitArabicIntoSmoothClauses(
       'خُذ حذرك يا جيرالت! هناك وحشٌ قديم يستيقظ تحت هذه الأطلال المظلمة.'
     );
@@ -141,6 +149,7 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       const legacyJson = {
         ...DEFAULT_APP_SETTINGS,
         activeProvider: 'gemini',
+        arabicStyle: 'moroccan_darija' as const,
         watchIntervalMs: 450,
         captureRegion: {
           displayId: 101,
@@ -171,6 +180,7 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       const store = new JsonConfigStore(tempDir);
       const loaded = await store.load();
       expect(loaded.activeProvider).toBe('open_gpt');
+      expect(loaded.arabicStyle).toBe('cinematic_fusha');
       expect(loaded.watchIntervalMs).toBe(260);
       expect(loaded.captureRegion?.width).toBe(1274);
       expect(loaded.credentials.openrouterModel).toBe('google/gemini-2.5-flash');
@@ -289,5 +299,284 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     const res = await provider.translateFromText('Keep moving!', 'sys', customSettings);
     expect(res.arabic).toBe('الطريق مغلق، لا تلتفت للخلف.');
     expect(urls.some((u) => u.includes('pollinations.ai'))).toBe(true);
+  });
+
+  it('enables pure AI Vision automatically when Open Keys exist and uses compact JPEG + 210 max_tokens with flash-lite skipped', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      // Even if legacy flash-lite is in settings, Vision skips flash-lite to avoid repeat loops
+      expect(parsedBody.model).toBe('google/gemini-2.5-flash');
+      expect(parsedBody.max_tokens).toBe(210);
+      expect(parsedBody.temperature).toBe(0.15);
+      const userContent = JSON.stringify(parsedBody.messages);
+      expect(userContent).toContain('data:image/jpeg;base64,');
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  hasDialogue: true,
+                  original: 'Hold [RB] before the storm breaks!',
+                  speakerOriginal: 'MALENIA',
+                  speaker: 'مالينيا',
+                  kind: 'dialogue',
+                  arabic: 'اضغط [RB] قبل أن تعصف العاصفة!',
+                  choices: []
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-vision-test',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const settingsWithLite = {
+      ...DEFAULT_APP_SETTINGS,
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        openrouterModel: 'google/gemini-2.5-flash-lite'
+      }
+    };
+
+    expect(provider.supportsVision(settingsWithLite)).toBe(true);
+
+    const res = await provider.translateFromVision(
+      'ZmFrZS1qcGVn',
+      buildLocalizationSystemPrompt({
+        style: 'cinematic_fusha',
+        genre: 'rpg_fantasy',
+        glossary: [],
+        recentContext: [],
+        visionMode: true
+      }),
+      settingsWithLite,
+      'image/jpeg'
+    );
+
+    expect(res.hasDialogue).toBe(true);
+    expect(res.speaker).toBe('مالينيا');
+    expect(res.original).toBe('Hold [RB] before the storm breaks!');
+  });
+
+  it('rejects hallucinated Vision meta-refusals, HUD telemetry, and malformed truncated JSON cleanly', () => {
+    // Broken JSON without arabic field never leaks raw `{` to HUD
+    const broken = parseAiStructuredResponse('{"hasDialogue":true,"original":"abc');
+    expect(broken.hasDialogue).toBe(false);
+    expect(broken.arabic).toBe('');
+
+    // Truncated JSON WITH completed arabic field still recovers cleanly
+    const partialRecovered = parseAiStructuredResponse(
+      '{"hasDialogue":true,"original":"Follow me.","arabic":"اتبعني بصمت."}'
+    );
+    expect(partialRecovered.hasDialogue).toBe(true);
+    expect(partialRecovered.arabic).toBe('اتبعني بصمت.');
+
+    // Meta-refusal guard
+    expect(
+      isInvalidOrHallucinatedVisionOutput(
+        {
+          hasDialogue: true,
+          arabic: 'لا يوجد حوار في الصورة المعروضة.',
+          original: 'blank screen',
+          choices: []
+        },
+        'en-US',
+        false
+      )
+    ).toBe(true);
+
+    // Pure HUD telemetry guard
+    expect(
+      isInvalidOrHallucinatedVisionOutput(
+        {
+          hasDialogue: true,
+          arabic: 'معدل الإطارات 144 والصحة 840',
+          original: 'FPS: 144  HP: 840/840  PING: 18ms',
+          choices: []
+        },
+        'en-US',
+        false
+      )
+    ).toBe(true);
+
+    // Real grounded game dialogue passes cleanly
+    expect(
+      isInvalidOrHallucinatedVisionOutput(
+        {
+          hasDialogue: true,
+          arabic: 'اضغط [RB] الآن!',
+          original: 'Press [RB] now!',
+          choices: []
+        },
+        'en-US',
+        false
+      )
+    ).toBe(false);
+  });
+
+  it('auto-refines weak nemotron Vision Arabic via fallback text engine after 402/429 failover while leaving flagship gemini-2.5-flash untouched', async () => {
+    const calledModels: string[] = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      const model = String(parsedBody.model ?? '');
+      calledModels.push(model);
+
+      if (model === 'google/gemini-2.5-flash') {
+        return new Response(
+          JSON.stringify({ error: { message: 'Insufficient credits', code: 402 } }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (model === 'google/gemma-4-26b-a4b-it:free') {
+        return new Response(
+          JSON.stringify({ error: { message: 'Rate limited upstream', code: 429 } }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          model: 'nvidia/nemotron-3-nano-omni',
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  hasDialogue: true,
+                  original: 'ELENA\nHold [RB] before the scarlet rot consumes this hall!',
+                  speakerOriginal: 'ELENA',
+                  speaker: 'إيلينا',
+                  kind: 'dialogue',
+                  arabic: 'امسك [RB] قبل يبتلاع الحمراء الدموية هذه القاعة!',
+                  choices: []
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const refinerSpy = vi.fn(async (promptText: string) => ({
+      hasDialogue: true,
+      kind: 'dialogue' as const,
+      speaker: 'إيلينا',
+      speakerOriginal: 'ELENA',
+      arabic: 'اضغط على [RB] قبل أن يلتهم العفن القرمزي هذه القاعة!',
+      choices: [],
+      original: promptText
+    }));
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-vision-free-fallback',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fallbackProvider: {
+        id: 'quick_free',
+        supportsVision: () => false,
+        isConfigured: () => true,
+        translateFromVision: vi.fn(),
+        translateFromText: refinerSpy
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const firstRes = await provider.translateFromVision(
+      'ZmFrZS1qcGVn',
+      'sys',
+      DEFAULT_APP_SETTINGS,
+      'image/jpeg'
+    );
+    expect(calledModels).toEqual([
+      'google/gemini-2.5-flash',
+      'google/gemma-4-26b-a4b-it:free',
+      'openrouter/free'
+    ]);
+    expect(refinerSpy).toHaveBeenCalledTimes(1);
+    expect(refinerSpy.mock.calls[0]?.[0]).toContain(
+      'Dialogue Text:\nHold [RB] before the scarlet rot consumes this hall!'
+    );
+    expect(firstRes.original).toBe('ELENA\nHold [RB] before the scarlet rot consumes this hall!');
+    expect(firstRes.arabic).toBe('اضغط على [RB] قبل أن يلتهم العفن القرمزي هذه القاعة!');
+
+    // Next call during 402 + 429 cooldown jumps straight to openrouter/free
+    await provider.translateFromVision('ZmFrZS1qcGVn', 'sys', DEFAULT_APP_SETTINGS, 'image/jpeg');
+    expect(calledModels).toEqual([
+      'google/gemini-2.5-flash',
+      'google/gemma-4-26b-a4b-it:free',
+      'openrouter/free',
+      'openrouter/free'
+    ]);
+
+    // Flagship Gemini 2.5 Flash Vision output stays completely untouched (zero refiner calls)
+    const flagshipFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          model: 'google/gemini-2.5-flash',
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  hasDialogue: true,
+                  original: 'Stay close to the lantern.',
+                  speakerOriginal: 'GERALT',
+                  speaker: 'جيرالت',
+                  kind: 'dialogue',
+                  arabic: 'ابقَ قريباً من الفانوس.',
+                  choices: []
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const flagshipRefiner = vi.fn();
+    const flagshipProvider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-paid',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fallbackProvider: {
+        id: 'quick_free',
+        supportsVision: () => false,
+        isConfigured: () => true,
+        translateFromVision: vi.fn(),
+        translateFromText: flagshipRefiner
+      },
+      fetchImpl: flagshipFetch as unknown as typeof fetch
+    });
+
+    const flagshipRes = await flagshipProvider.translateFromVision(
+      'ZmFrZS1qcGVn',
+      'sys',
+      DEFAULT_APP_SETTINGS,
+      'image/jpeg'
+    );
+    expect(flagshipRes.arabic).toBe('ابقَ قريباً من الفانوس.');
+    expect(flagshipRefiner).not.toHaveBeenCalled();
   });
 });

@@ -28,9 +28,10 @@ export class GeminiProvider implements AiTranslatorPort {
   }
 
   public async translateFromVision(
-    pngBase64: string,
+    imageBase64: string,
     systemPrompt: string,
-    settings: AppSettings
+    settings: AppSettings,
+    mimeType: 'image/jpeg' | 'image/png' = 'image/png'
   ): Promise<AiStructuredPayload> {
     const apiKey = resolveRuntimeOpenKeys(settings).geminiKey;
     const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
@@ -45,18 +46,18 @@ export class GeminiProvider implements AiTranslatorPort {
           parts: [
             {
               inlineData: {
-                mimeType: 'image/png',
-                data: pngBase64
+                mimeType,
+                data: imageBase64
               }
             },
             {
-              text: 'اقرأ حوار اللعبة الظاهر في الصورة وترجمه إلى العربية بدقة وفق التعليمات، وأخرج JSON صالحاً فقط.'
+              text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
             }
           ]
         }
       ],
       generationConfig: {
-        temperature: 0.25,
+        temperature: 0.15,
         responseMimeType: 'application/json'
       }
     };

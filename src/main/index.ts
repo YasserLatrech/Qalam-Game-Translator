@@ -563,9 +563,7 @@ function wireIpcHandlers(): void {
         if (!service) throw new Error('Not ready');
         const settings = service.getSettings();
         const defaultSample =
-          settings.arabicStyle === 'moroccan_darija'
-            ? 'مرحباً بيك فقلم، غادي نقرا ليك حوارات اللعبة بصوت دافئ وسلس وطبيعي.'
-            : 'أهلاً بك في قلم، سأقرأ لك حوارات اللعبة بصوت عربي دافئ وسلس أثناء اللعب.';
+          'أهلاً بك في قَلَم، سأقرأ لك حوارات اللعبة بالعربية الفصحى بصوتٍ دافئ وواضح.';
         const textToSpeak = sampleText?.trim() || defaultSample;
         const played = await speakArabicLine(`preview-${Date.now()}`, textToSpeak, settings);
         return { success: true, data: played };

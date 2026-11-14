@@ -261,14 +261,82 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
         return validated.data;
       }
     } catch {
-      // Fall through to plain text fallback
+      // Fall through to truncated JSON recovery
     }
   }
 
-  // Plain text fallback
+  // Recover cleanly if a Vision/LLM response truncated before closing braces
+  if (candidate.startsWith('{') || candidate.includes('"hasDialogue"')) {
+    const hasDialogueMatch = candidate.match(/"hasDialogue"\s*:\s*(true|false)/i);
+    if (hasDialogueMatch && hasDialogueMatch[1].toLowerCase() === 'false') {
+      return {
+        hasDialogue: false,
+        kind: 'dialogue',
+        speaker: null,
+        speakerOriginal: null,
+        arabic: '',
+        choices: [],
+        original: ''
+      };
+    }
+
+    const extractJsonStrField = (field: string): string => {
+      const rx = new RegExp(`"${field}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 's');
+      const m = candidate.match(rx);
+      if (!m) return '';
+      try {
+        return JSON.parse(`"${m[1]}"`) as string;
+      } catch {
+        return m[1];
+      }
+    };
+
+    const recoveredArabic = extractJsonStrField('arabic').trim();
+    const recoveredOriginal = extractJsonStrField('original').trim();
+    const recoveredSpeaker = extractJsonStrField('speaker').trim() || null;
+    const recoveredSpeakerOrig = extractJsonStrField('speakerOriginal').trim() || null;
+    const recoveredSpoken = extractJsonStrField('arabicSpoken').trim() || undefined;
+
+    if (recoveredArabic.length > 0) {
+      return {
+        hasDialogue: true,
+        kind: 'dialogue',
+        speaker: recoveredSpeaker && recoveredSpeaker !== 'null' ? recoveredSpeaker : null,
+        speakerOriginal:
+          recoveredSpeakerOrig && recoveredSpeakerOrig !== 'null' ? recoveredSpeakerOrig : null,
+        arabic: recoveredArabic,
+        arabicSpoken: recoveredSpoken,
+        choices: [],
+        original: recoveredOriginal
+      };
+    }
+
+    return {
+      hasDialogue: false,
+      kind: 'dialogue',
+      speaker: null,
+      speakerOriginal: null,
+      arabic: '',
+      choices: [],
+      original: ''
+    };
+  }
+
+  // Plain text fallback (never treat broken JSON fragments or refusal prose as subtitles)
   const cleanedPlain = cleanMarkdownAndQuotes(withoutThinking);
+  if (!cleanedPlain || /^[{[\]"`]/.test(cleanedPlain)) {
+    return {
+      hasDialogue: false,
+      kind: 'dialogue',
+      speaker: null,
+      speakerOriginal: null,
+      arabic: '',
+      choices: [],
+      original: ''
+    };
+  }
   return {
-    hasDialogue: cleanedPlain.length > 0,
+    hasDialogue: true,
     kind: 'dialogue',
     speaker: null,
     speakerOriginal: null,

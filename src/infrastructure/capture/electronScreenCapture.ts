@@ -343,23 +343,24 @@ export class ElectronScreenCapture implements ScreenCapturePort {
       const rawSize = cropped.getSize();
       const rawBmp = cropped.toBitmap();
 
-      // Moderate, CPU-light resize for OCR clarity without creating multi-megabyte buffers
+      // Keep Vision/OCR crisp without bloated multi-megabyte payloads (~18-45 KB JPEG for instant Vision upload)
       let processedImg: NativeImage = cropped;
-      if (rawSize.height < 180 && rawSize.width < 960) {
-        const targetWidth = Math.min(1360, Math.round(rawSize.width * 1.5));
+      if (rawSize.height < 180 && rawSize.width < 880) {
+        const targetWidth = Math.min(1120, Math.round(rawSize.width * 1.4));
         if (targetWidth > rawSize.width) {
           processedImg = cropped.resize({
             width: targetWidth,
             quality: 'good'
           });
         }
-      } else if (rawSize.width > 1600) {
+      } else if (rawSize.width > 1280) {
         processedImg = cropped.resize({
-          width: 1600,
+          width: 1280,
           quality: 'good'
         });
       }
 
+      const visionJpegBase64 = processedImg.toJPEG(88).toString('base64');
       const pngBuffer = processedImg.toPNG();
       const pngBase64 = pngBuffer.toString('base64');
 
@@ -376,6 +377,7 @@ export class ElectronScreenCapture implements ScreenCapturePort {
         height: rawSize.height,
         rgbaBuffer: new Uint8Array(rawBmp.buffer, rawBmp.byteOffset, rawBmp.byteLength),
         pngBase64,
+        visionJpegBase64,
         dataUrl: `data:image/jpeg;base64,${previewJpegB64}`
       };
     } finally {
