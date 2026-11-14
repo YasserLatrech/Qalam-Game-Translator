@@ -130,9 +130,23 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
     const body: Record<string, unknown> = {
       model,
       messages,
-      temperature: 0.3,
-      max_tokens: 520
+      temperature: 0.25,
+      max_tokens: 460
     };
+
+    if (
+      this.cfg.id === 'openai' ||
+      this.cfg.id === 'deepseek' ||
+      (this.cfg.id === 'openrouter' && /^(?:openai|google)\//i.test(model))
+    ) {
+      body.response_format = { type: 'json_object' };
+    }
+    if (this.cfg.id === 'openrouter') {
+      body.provider = { sort: 'latency' };
+      if (model.includes('gemini-2.5')) {
+        body.reasoning = { effort: 'none' };
+      }
+    }
 
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -171,7 +185,7 @@ export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
       labelAr: 'OpenRouter',
       getEndpoint: () => 'https://openrouter.ai/api/v1/chat/completions',
       getApiKey: (s) => resolveRuntimeOpenKeys(s).openrouterKey,
-      getModel: (s) => s.credentials.openrouterModel.trim() || 'openai/gpt-5.4-mini',
+      getModel: (s) => s.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash',
       requiresKey: true,
       extraHeaders: {
         'HTTP-Referer': 'https://qalam-hud.local',

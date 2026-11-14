@@ -1,4 +1,9 @@
 import type { ArabicStyleMode, DialogueTranslation } from '../shared/types';
+import {
+  areArabicOutputsEquivalent,
+  areDialoguesNearDuplicate,
+  canonicalizeDialogueForDedup
+} from './dialogueExtractor';
 
 export interface ContextLineSummary {
   speaker: string | null;
@@ -7,11 +12,17 @@ export interface ContextLineSummary {
   arabicRaw: string;
 }
 
+interface CachedTranslationRecord {
+  style: ArabicStyleMode;
+  lookupSource: string;
+  translation: DialogueTranslation;
+}
+
 export class DialogueContextMemory {
   private readonly maxContextLines: number;
   private readonly maxCacheEntries: number;
   private recentLines: ContextLineSummary[] = [];
-  private cache = new Map<string, DialogueTranslation>();
+  private cache = new Map<string, CachedTranslationRecord>();
 
   constructor(maxContextLines = 8, maxCacheEntries = 150) {
     this.maxContextLines = maxContextLines;
@@ -19,22 +30,35 @@ export class DialogueContextMemory {
   }
 
   private buildCacheKey(sourceText: string, style: ArabicStyleMode): string {
-    const normalized = sourceText.trim().replace(/\s+/g, ' ').toLowerCase();
+    const canonical = canonicalizeDialogueForDedup(sourceText);
+    const normalized = canonical || sourceText.trim().replace(/\s+/g, ' ').toLowerCase();
     return `${style}::${normalized}`;
   }
 
-  public record(translation: DialogueTranslation, style: ArabicStyleMode): void {
+  public record(
+    translation: DialogueTranslation,
+    style: ArabicStyleMode,
+    rawLookupSource?: string
+  ): void {
     if (!translation.hasDialogue || !translation.arabicRaw.trim()) {
       return;
     }
 
     const origTrimmed = translation.originalText.trim();
-    if (origTrimmed.length > 0) {
-      const key = this.buildCacheKey(origTrimmed, style);
+    const indexSources = Array.from(
+      new Set([rawLookupSource?.trim() ?? '', origTrimmed].filter((s) => s.length > 0))
+    );
+
+    for (const sourceStr of indexSources) {
+      const key = this.buildCacheKey(sourceStr, style);
       if (this.cache.has(key)) {
         this.cache.delete(key);
       }
-      this.cache.set(key, translation);
+      this.cache.set(key, {
+        style,
+        lookupSource: sourceStr,
+        translation
+      });
       if (this.cache.size > this.maxCacheEntries) {
         const oldestKey = this.cache.keys().next().value;
         if (typeof oldestKey === 'string') {
@@ -43,9 +67,18 @@ export class DialogueContextMemory {
       }
     }
 
-    // Avoid pushing duplicate consecutive context entries
+    // Avoid pushing duplicate consecutive context entries even under minor OCR punctuation variance
     const last = this.recentLines[this.recentLines.length - 1];
-    if (last && last.originalText === origTrimmed && last.arabicRaw === translation.arabicRaw) {
+    if (
+      last &&
+      (areDialoguesNearDuplicate(last.originalText, origTrimmed) ||
+        areArabicOutputsEquivalent(
+          last.arabicRaw,
+          [],
+          translation.arabicRaw,
+          translation.choices
+        ))
+    ) {
       return;
     }
 
@@ -69,11 +102,27 @@ export class DialogueContextMemory {
     if (!trimmed) return null;
 
     const key = this.buildCacheKey(trimmed, style);
-    const hit = this.cache.get(key);
-    if (!hit) return null;
+    let hitRecord = this.cache.get(key);
+
+    if (!hitRecord) {
+      // Secondary OCR-jitter resilient scan across cached entries for the active style
+      const entries = Array.from(this.cache.values());
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const candidate = entries[i];
+        if (
+          candidate.style === style &&
+          areDialoguesNearDuplicate(trimmed, candidate.lookupSource)
+        ) {
+          hitRecord = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!hitRecord) return null;
 
     return {
-      ...hit,
+      ...hitRecord.translation,
       timestamp: Date.now(),
       latencyMs: 1,
       fromCache: true

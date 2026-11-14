@@ -89,6 +89,154 @@ export function hasReadableDialogueText(extracted: ExtractedGameDialogue): boole
 }
 
 /**
+ * Canonicalizes game source text (Latin, French, Japanese, CJK) for OCR-resilient
+ * duplicate suppression by stripping trailing/inline punctuation jitter and whitespace.
+ */
+export function canonicalizeDialogueForDedup(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-zà-ÿ0-9\u0600-\u06FF\u3040-\u30ff\u4e00-\u9faf]+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Canonicalizes Arabic dialogue text by stripping BiDi isolates, Arabic diacritics
+ * (tashkeel), alef/yaa/taa-marbouta variants, and punctuation for voice/subtitle dedup.
+ */
+export function canonicalizeArabicForDedup(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9]+/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Counts alphanumeric/script characters used to detect genuine typewriter growth
+ * while ignoring punctuation flicker between consecutive OCR passes.
+ */
+export function countAlphanumericGrowthChars(text: string): number {
+  const matches = text.match(/[A-Za-zÀ-ÿ0-9\u0600-\u06FF\u3040-\u30ff\u4e00-\u9faf]/g);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * Computes character-bigram Dice similarity coefficient in [0, 1].
+ */
+export function computeBigramDiceSimilarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+
+  const bigramsA = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigramsA.set(bg, (bigramsA.get(bg) ?? 0) + 1);
+  }
+
+  let intersections = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const count = bigramsA.get(bg) ?? 0;
+    if (count > 0) {
+      bigramsA.set(bg, count - 1);
+      intersections += 1;
+    }
+  }
+
+  return (2 * intersections) / (a.length - 1 + (b.length - 1));
+}
+
+/**
+ * Returns true if two dialogue extractions represent the same on-screen line even under
+ * WinRT OCR punctuation variance or 1-3 character glyph jitter over moving 3D backgrounds,
+ * while strictly keeping typewriter prefixes and genuinely distinct lines separate.
+ */
+export function areDialoguesNearDuplicate(a: string, b: string): boolean {
+  const canonA = canonicalizeDialogueForDedup(a);
+  const canonB = canonicalizeDialogueForDedup(b);
+  if (!canonA || !canonB) return false;
+  if (canonA === canonB) return true;
+
+  const compactA = canonA.replace(/\s+/g, '');
+  const compactB = canonB.replace(/\s+/g, '');
+  if (!compactA || !compactB) return false;
+  if (compactA === compactB) return true;
+
+  const minLen = Math.min(compactA.length, compactB.length);
+  const maxLen = Math.max(compactA.length, compactB.length);
+  if (minLen < 14) {
+    return false;
+  }
+
+  // Reject typewriter growth where one string is meaningfully shorter than the complete line
+  if (minLen / maxLen < 0.85) {
+    return false;
+  }
+
+  return computeBigramDiceSimilarity(compactA, compactB) >= 0.88;
+}
+
+/**
+ * Compares two translated Arabic outputs (main subtitle + choices) for spoken/semantic equivalence.
+ */
+export function areArabicOutputsEquivalent(
+  aArabic: string,
+  aChoices: ReadonlyArray<{ arabic: string }>,
+  bArabic: string,
+  bChoices: ReadonlyArray<{ arabic: string }>
+): boolean {
+  if (aChoices.length !== bChoices.length) {
+    return false;
+  }
+  const canonA = canonicalizeArabicForDedup(aArabic);
+  const canonB = canonicalizeArabicForDedup(bArabic);
+  if (canonA !== canonB) {
+    const minLen = Math.min(canonA.length, canonB.length);
+    const maxLen = Math.max(canonA.length, canonB.length);
+    if (!canonA || !canonB || minLen < 12 || minLen / maxLen < 0.88) {
+      return false;
+    }
+    if (computeBigramDiceSimilarity(canonA, canonB) < 0.9) {
+      return false;
+    }
+  }
+
+  for (let i = 0; i < aChoices.length; i++) {
+    if (
+      canonicalizeArabicForDedup(aChoices[i].arabic) !==
+      canonicalizeArabicForDedup(bChoices[i].arabic)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Normalizes line breaks from multi-line game subtitles while rejoining words split across
+ * lines with a soft trailing hyphen (e.g. `sit-\nting` -> `sitting`).
+ */
+function joinDialogueLinesCleanly(lines: string[]): string {
+  if (lines.length === 0) return '';
+  let joined = lines[0];
+  for (let i = 1; i < lines.length; i++) {
+    const next = lines[i];
+    if (/[A-Za-zÀ-ÿ]-$/.test(joined) && /^[a-zà-ÿ]/.test(next)) {
+      joined = `${joined.slice(0, -1)}${next}`;
+    } else {
+      joined = `${joined} ${next}`;
+    }
+  }
+  return repairOcrPunctuationAndSpacing(joined);
+}
+
+/**
  * Builds a normalized signature string to detect typewriter completion between consecutive frames.
  */
 export function buildCompletenessSignature(extracted: ExtractedGameDialogue): string {
@@ -175,13 +323,17 @@ export function extractCleanGameDialogue(
     return { speakerHint: null, bodyText: '', choicesHint };
   }
 
-  // Case 1: "SPEAKER: Dialogue..." on first narrative line
-  const colonMatch = narrativeLines[0].match(/^([A-Za-zÀ-ÿ0-9 .'_’-]{2,28}):\s*(.*)$/);
+  // Case 1: "[SPEAKER]: Dialogue..." or "SPEAKER: Dialogue..." on first narrative line
+  const bracketColonMatch = narrativeLines[0].match(
+    /^\[([A-Za-zÀ-ÿ0-9 .'_’-]{2,26})\]:\s*(.*)$/
+  );
+  const colonMatch =
+    bracketColonMatch ?? narrativeLines[0].match(/^([A-Za-zÀ-ÿ0-9 .'_’-]{2,28}):\s*(.*)$/);
   if (colonMatch) {
     const speaker = colonMatch[1].trim();
     const restFirstLine = colonMatch[2].trim();
-    const remaining = repairOcrPunctuationAndSpacing(
-      [restFirstLine, ...narrativeLines.slice(1)].filter(Boolean).join(' ')
+    const remaining = joinDialogueLinesCleanly(
+      [restFirstLine, ...narrativeLines.slice(1)].filter(Boolean)
     );
     if (remaining.length > 0 || choicesHint.length > 0) {
       return { speakerHint: speaker, bodyText: remaining, choicesHint };
@@ -195,14 +347,14 @@ export function extractCleanGameDialogue(
   ) {
     return {
       speakerHint: narrativeLines[0].trim(),
-      bodyText: repairOcrPunctuationAndSpacing(narrativeLines.slice(1).join(' ')),
+      bodyText: joinDialogueLinesCleanly(narrativeLines.slice(1)),
       choicesHint
     };
   }
 
   return {
     speakerHint: null,
-    bodyText: repairOcrPunctuationAndSpacing(narrativeLines.join(' ')),
+    bodyText: joinDialogueLinesCleanly(narrativeLines),
     choicesHint
   };
 }

@@ -128,7 +128,7 @@ export class FrameStabilityDetector {
   constructor(options: FrameStabilityOptions = {}) {
     this.changeThreshold = options.changeThreshold ?? 3.2;
     this.settleThreshold = options.settleThreshold ?? 1.2;
-    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 4;
+    this.maxStabilizingTicks = options.maxStabilizingTicks ?? 3;
   }
 
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {

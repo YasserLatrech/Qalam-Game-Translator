@@ -50,4 +50,45 @@ describe('DialogueContextMemory', () => {
     const styleMiss = memory.lookupBySource('the gate is locked.', 'moroccan_darija');
     expect(styleMiss).toBeNull();
   });
+
+  it('recovers cache hits under WinRT OCR punctuation/glyph jitter without matching distinct lines', () => {
+    const memory = new DialogueContextMemory(5);
+
+    const line = mockTranslation(
+      '10',
+      "Save your breath, Geralt! Calling the shots is my department now.",
+      'وفّر أنفاسك يا جيرالت، فالأمر بيدي الآن.',
+      'ينيفر'
+    );
+    memory.record(line, 'cinematic_fusha');
+
+    // Slight OCR jitter: missing comma, '.' -> '!', 'll' -> 'II'
+    const jitterHit = memory.lookupBySource(
+      'Save your breath Geralt CaIIing the shots is my department now',
+      'cinematic_fusha'
+    );
+    expect(jitterHit).not.toBeNull();
+    expect(jitterHit?.arabicRaw).toBe('وفّر أنفاسك يا جيرالت، فالأمر بيدي الآن.');
+    expect(jitterHit?.fromCache).toBe(true);
+
+    // Recording same near-duplicate does not duplicate recentContext
+    memory.record(
+      mockTranslation(
+        '11',
+        'Save your breath Geralt! Calling the shots is my department now',
+        'وفّر أنفاسك يا جيرالت، فالأمر بيدي الآن.',
+        'ينيفر'
+      ),
+      'cinematic_fusha'
+    );
+    expect(memory.getRecentContext()).toHaveLength(1);
+
+    // Distinct short/word-swapped line must NOT collide
+    memory.record(
+      mockTranslation('12', 'I need the red key now.', 'أحتاج المفتاح الأحمر الآن.'),
+      'cinematic_fusha'
+    );
+    const blueKeyMiss = memory.lookupBySource('I need the blue key now.', 'cinematic_fusha');
+    expect(blueKeyMiss).toBeNull();
+  });
 });

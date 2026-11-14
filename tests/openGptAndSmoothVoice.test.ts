@@ -18,6 +18,9 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       expect(parsedBody.model).toBe('google/gemini-2.5-flash');
       expect(parsedBody.max_tokens).toBe(300);
+      expect(parsedBody.response_format).toEqual({ type: 'json_object' });
+      expect(parsedBody.provider).toEqual({ sort: 'latency' });
+      expect(parsedBody.reasoning).toEqual({ effort: 'none' });
 
       return new Response(
         JSON.stringify({

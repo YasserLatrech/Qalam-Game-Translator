@@ -318,4 +318,127 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(clearedSpy).toHaveBeenCalledTimes(2);
     expect(service.getSnapshot().overlayState).toEqual({ status: 'idle', current: null });
   });
+
+  it('prevents repeated AI translations and repeated voice on OCR micro-jitter, transient empty blinks, and re-enables properly after a distinct line', async () => {
+    const mocks = createMocks({ activeProvider: 'quick_free' });
+    const sequence = [
+      "Save your breath, Geralt! Calling the shots is my department now.",
+      'Save your breath Geralt. CaIIing the shots is my department now', // OCR jitter (punctuation + II/ll)
+      '', // transient 1-frame subtitle flicker/blink
+      "Save your breath, Geralt! Calling the shots is my department now.", // same line returns after blink
+      'Meet me by the harbor before midnight.', // genuinely distinct dialogue B
+      "Save your breath, Geralt! Calling the shots is my department now." // returning to A after B
+    ];
+    let step = 0;
+
+    const ocr: LocalOcrPort = {
+      extractText: vi.fn(async () => ''),
+      extractStructured: vi.fn(async () => {
+        const text = sequence[step] ?? '';
+        return {
+          text,
+          bitmapWidth: 800,
+          bitmapHeight: 160,
+          lines: text ? [{ text, x: 20, y: 30, w: 680, h: 28 }] : []
+        };
+      })
+    };
+
+    const translateSpy = vi.fn(async (userPrompt: string) => {
+      if (userPrompt.includes('harbor')) {
+        return {
+          hasDialogue: true,
+          kind: 'dialogue' as const,
+          speaker: 'ينيفر',
+          speakerOriginal: 'YENNEFER',
+          arabic: 'ينيفر: القَني عند الميناء قبل منتصف الليل.',
+          choices: [],
+          original: userPrompt
+        };
+      }
+      return {
+        hasDialogue: true,
+        kind: 'dialogue' as const,
+        speaker: 'ينيفر',
+        speakerOriginal: 'YENNEFER',
+        arabic: 'ينيفر: وفّر أنفاسك يا جيرالت، فزمام الأمر بيدي الآن.',
+        choices: [],
+        original: userPrompt
+      };
+    });
+
+    const spyProvider: AiTranslatorPort = {
+      ...mocks.quickFreeMock,
+      translateFromText: translateSpy
+    };
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      ocr,
+      [spyProvider]
+    );
+    await service.initialize();
+
+    const publishedSpy = vi.fn();
+    const clearedSpy = vi.fn();
+    service.onDialoguePublished(publishedSpy);
+    service.onDialogueCleared(clearedSpy);
+
+    // 1. Line A translates once, speaks once, strips duplicated speaker prefix from body
+    step = 0;
+    const res1 = await service.translateCurrentScreen(true);
+    expect(res1?.arabicRaw).toBe('وفّر أنفاسك يا جيرالت، فزمام الأمر بيدي الآن.');
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+    expect(service.getSnapshot().history).toHaveLength(1);
+
+    // 2. OCR jitter on Line A -> zero AI call, zero repeat voice, zero history duplicate
+    step = 1;
+    const resJitter = await service.translateCurrentScreen(true);
+    expect(resJitter?.arabicRaw).toBe('وفّر أنفاسك يا جيرالت، فزمام الأمر بيدي الآن.');
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+    expect(service.getSnapshot().history).toHaveLength(1);
+
+    // 3. Transient empty frame clears overlay -> then exact same Line A returns -> restores UI silently without speaking or re-translating!
+    step = 2;
+    const resBlinkEmpty = await service.translateCurrentScreen(true);
+    expect(resBlinkEmpty).toBeNull();
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+
+    step = 3;
+    const resAfterBlink = await service.translateCurrentScreen(true);
+    expect(resAfterBlink?.arabicRaw).toBe('وفّر أنفاسك يا جيرالت، فزمام الأمر بيدي الآن.');
+    expect(service.getSnapshot().overlayState.status).toBe('ready');
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+    expect(service.getSnapshot().history).toHaveLength(1);
+
+    // 4. Genuine new Dialogue B triggers new translation + new voice
+    step = 4;
+    const resB = await service.translateCurrentScreen(true);
+    expect(resB?.arabicRaw).toBe('القَني عند الميناء قبل منتصف الليل.');
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+    expect(publishedSpy).toHaveBeenCalledTimes(2);
+    expect(service.getSnapshot().history).toHaveLength(2);
+
+    // 5. Returning to Line A AFTER Line B uses instant cache (0 extra AI calls) and speaks cleanly again
+    step = 5;
+    const resReturnA = await service.translateCurrentScreen(true);
+    expect(resReturnA?.fromCache).toBe(true);
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+    expect(publishedSpy).toHaveBeenCalledTimes(3);
+    expect(service.getSnapshot().history).toHaveLength(2);
+  });
+
+  it('rejoins soft-hyphenated OCR line wraps and extracts [SPEAKER]: prefixes cleanly', () => {
+    const parsed = extractCleanGameDialogue(
+      '[VESEMIR]: Stay sharp, we are sit-\nting ducks out here!',
+      'en-US',
+      false
+    );
+    expect(parsed.speakerHint).toBe('VESEMIR');
+    expect(parsed.bodyText).toBe('Stay sharp, we are sitting ducks out here!');
+  });
 });

@@ -10,6 +10,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioQueueRef = useRef<VoiceAudioPayload[]>([]);
+  const activeUtteranceRootIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let audioCtx: AudioContext | null = null;
@@ -75,6 +76,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
 
     const stopCurrentAudio = () => {
       audioQueueRef.current = [];
+      activeUtteranceRootIdRef.current = null;
       const prev = audioRef.current;
       if (prev) {
         audioRef.current = null;
@@ -129,6 +131,7 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
           playSinglePayload(nextQueued);
         } else {
           audioRef.current = null;
+          activeUtteranceRootIdRef.current = null;
           setIsSpeaking(false);
         }
       };
@@ -142,11 +145,27 @@ export function useVoiceMasteringPlayer(): { isSpeaking: boolean } {
     };
 
     const unsubSpeak = window.qalamApi.onVoiceAudio((payload) => {
-      if (payload.append && audioRef.current && !audioRef.current.paused) {
-        audioQueueRef.current.push(payload);
+      if (payload.append) {
+        const rootId = activeUtteranceRootIdRef.current;
+        if (
+          !rootId ||
+          !payload.id.startsWith(`${rootId}-part`) ||
+          !audioRef.current ||
+          audioRef.current.paused
+        ) {
+          return;
+        }
+        if (!audioQueueRef.current.some((item) => item.id === payload.id)) {
+          audioQueueRef.current.push(payload);
+        }
+        return;
+      }
+
+      if (payload.id && activeUtteranceRootIdRef.current === payload.id) {
         return;
       }
       stopCurrentAudio();
+      activeUtteranceRootIdRef.current = payload.id || null;
       playSinglePayload(payload);
     });
 

@@ -14,10 +14,14 @@ import {
   balanceArabicSubtitleLines,
   cleanMarkdownAndQuotes,
   formatArabicSubtitle,
-  normalizeArabicPunctuation
+  normalizeArabicPunctuation,
+  stripRedundantSpeakerPrefix
 } from '../domain/arabicFormatter';
 import {
+  areArabicOutputsEquivalent,
+  areDialoguesNearDuplicate,
   buildCompletenessSignature,
+  countAlphanumericGrowthChars,
   type ExtractedGameDialogue,
   extractCleanGameDialogue,
   hasReadableDialogueText,
@@ -51,15 +55,62 @@ export {
 type SnapshotListener = (snapshot: RuntimeSnapshot) => void;
 type NewDialogueListener = (translation: DialogueTranslation, settings: AppSettings) => void;
 
+const REAPPEAR_SUPPRESS_MS = 20_000;
+
+interface DedupSourceSnapshot {
+  style: AppSettings['arabicStyle'];
+  speakerHint: string | null;
+  bodyKey: string;
+  compositeKey: string;
+}
+
+interface PublishedEntryRecord extends DedupSourceSnapshot {
+  translation: DialogueTranslation;
+  publishedAt: number;
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function normalizeForDedup(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^a-zà-ÿ0-9?!\u3040-\u30ff\u4e00-\u9faf]+/gi, '')
-    .trim();
+function buildLookupKeyFromExtracted(extracted: ExtractedGameDialogue): string {
+  return extracted.choicesHint.length > 0
+    ? `${extracted.bodyText}\n${extracted.choicesHint.join('\n')}`
+    : extracted.bodyText;
+}
+
+function toDedupSourceSnapshot(
+  extracted: ExtractedGameDialogue,
+  style: AppSettings['arabicStyle']
+): DedupSourceSnapshot {
+  const bodyKey = buildLookupKeyFromExtracted(extracted).trim();
+  const speaker = extracted.speakerHint?.trim() || null;
+  return {
+    style,
+    speakerHint: speaker,
+    bodyKey,
+    compositeKey: speaker ? `${speaker}: ${bodyKey}` : bodyKey
+  };
+}
+
+function isExtractedSameDialogue(
+  extracted: ExtractedGameDialogue,
+  style: AppSettings['arabicStyle'],
+  candidate: DedupSourceSnapshot
+): boolean {
+  if (candidate.style !== style) {
+    return false;
+  }
+  const speakerA = extracted.speakerHint?.trim().toLowerCase() ?? '';
+  const speakerB = candidate.speakerHint?.trim().toLowerCase() ?? '';
+  if (speakerA && speakerB && speakerA !== speakerB) {
+    return false;
+  }
+  const current = toDedupSourceSnapshot(extracted, style);
+  return (
+    areDialoguesNearDuplicate(current.bodyKey, candidate.bodyKey) ||
+    areDialoguesNearDuplicate(current.compositeKey, candidate.compositeKey)
+  );
 }
 
 export class TranslationService {
@@ -69,14 +120,15 @@ export class TranslationService {
   private lastCaptureDataUrl: string | null = null;
   private isAutoWatching = false;
   private isBusyTranslating = false;
-  private lastDedupSignature = '';
+  private lastActiveSource: DedupSourceSnapshot | null = null;
+  private lastPublishedEntry: PublishedEntryRecord | null = null;
   private directOcrBlockedUntil = 0;
 
-  private readonly memory = new DialogueContextMemory(8, 60);
+  private readonly memory = new DialogueContextMemory(8, 120);
   private readonly stability = new FrameStabilityDetector({
     changeThreshold: 3.2,
     settleThreshold: 1.2,
-    maxStabilizingTicks: 4
+    maxStabilizingTicks: 3
   });
   private readonly providerMap = new Map<AiProviderId, AiTranslatorPort>();
   private readonly listeners = new Set<SnapshotListener>();
@@ -121,12 +173,20 @@ export class TranslationService {
   }
 
   private clearActiveDialogue(): void {
-    this.lastDedupSignature = '';
+    // Clear the currently visible HUD box without erasing `lastPublishedEntry`,
+    // so a transient 1-frame empty cutscene blink never causes repeated AI/voice on return.
+    this.lastActiveSource = null;
     this.overlayState = { status: 'idle', current: null };
     this.notify();
     for (const cb of this.dialogueClearedListeners) {
       cb();
     }
+  }
+
+  private resetRepeatTracking(): void {
+    this.lastActiveSource = null;
+    this.lastPublishedEntry = null;
+    this.stability.reset();
   }
 
   private notify(): void {
@@ -183,8 +243,7 @@ export class TranslationService {
     };
 
     if (styleChanged || providerChanged || patch.captureRegion !== undefined) {
-      this.lastDedupSignature = '';
-      this.stability.reset();
+      this.resetRepeatTracking();
     }
 
     // Re-format active subtitle immediately if typography/line-balancing changed
@@ -223,8 +282,7 @@ export class TranslationService {
     this.memory.clear();
     this.history = [];
     this.lastCaptureDataUrl = null;
-    this.lastDedupSignature = '';
-    this.stability.reset();
+    this.resetRepeatTracking();
     this.overlayState = { status: 'idle', current: null };
     this.notify();
   }
@@ -356,6 +414,32 @@ export class TranslationService {
     };
   }
 
+  private findUninterruptedRepeat(
+    extracted: ExtractedGameDialogue,
+    isFromAutoWatch: boolean,
+    previousCurrent: DialogueTranslation | null
+  ): DialogueTranslation | null {
+    const style = this.settings.arabicStyle;
+    if (
+      previousCurrent &&
+      this.lastActiveSource &&
+      isExtractedSameDialogue(extracted, style, this.lastActiveSource)
+    ) {
+      return previousCurrent;
+    }
+
+    if (
+      this.lastPublishedEntry &&
+      (isFromAutoWatch ||
+        Date.now() - this.lastPublishedEntry.publishedAt <= REAPPEAR_SUPPRESS_MS) &&
+      isExtractedSameDialogue(extracted, style, this.lastPublishedEntry)
+    ) {
+      return this.lastPublishedEntry.translation;
+    }
+
+    return null;
+  }
+
   public async translateCurrentScreen(isFromAutoWatch = false): Promise<DialogueTranslation | null> {
     if (this.isBusyTranslating) {
       return this.overlayState.current;
@@ -372,10 +456,13 @@ export class TranslationService {
         style: this.settings.arabicStyle,
         genre: this.settings.gameGenre,
         glossary: this.settings.glossary,
-        recentContext: this.memory.getRecentContext()
+        recentContext: this.memory.getRecentContext(),
+        compactOutput: !usesVision
       });
 
       let payload: AiStructuredPayload;
+      let activeSourceSnap: DedupSourceSnapshot | null = null;
+      let previewDataUrlForResult: string | undefined;
 
       if (usesVision) {
         this.overlayState = {
@@ -397,10 +484,10 @@ export class TranslationService {
       } else {
         let activeSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
 
-        // If no readable text on first pass, wait briefly once on Auto-Watch in case of a 1-frame subtitle swap
+        // If no readable text on first pass, wait briefly once on Auto-Watch in case of a 1-frame subtitle flicker
         if (!hasReadableDialogueText(activeSnap.extracted)) {
           if (isFromAutoWatch && previousCurrent && activeSnap.supportsMultiPass) {
-            await delay(85);
+            await delay(105);
             activeSnap = await this.readSingleOcrSnapshot(false);
           }
           if (!hasReadableDialogueText(activeSnap.extracted)) {
@@ -412,85 +499,139 @@ export class TranslationService {
           }
         }
 
-        // Complete-Text Confirmation Loop: wait until typewriter / fade-in reveals the ENTIRE text
-        // before translating and triggering voice narration!
-        let currCompSig = buildCompletenessSignature(activeSnap.extracted);
-        if (activeSnap.supportsMultiPass) {
-          const initialDedupSig = `${this.settings.arabicStyle}:${normalizeForDedup(
-            `${activeSnap.extracted.speakerHint ?? ''}|${activeSnap.extracted.bodyText}|${activeSnap.extracted.choicesHint.join('|')}`
-          )}`;
-          const alreadySettledSameLine =
-            isFromAutoWatch &&
-            previousCurrent !== null &&
-            initialDedupSig.length > 4 &&
-            initialDedupSig === this.lastDedupSignature;
+        // Immediate Pass-1 Anti-Repeat Fast Exit (~40ms): avoids extra OCR passes, AI calls, & voice loops
+        const fastMatch = this.findUninterruptedRepeat(
+          activeSnap.extracted,
+          isFromAutoWatch,
+          previousCurrent
+        );
+        if (fastMatch) {
+          this.lastActiveSource = toDedupSourceSnapshot(
+            activeSnap.extracted,
+            this.settings.arabicStyle
+          );
+          if (activeSnap.previewDataUrl) {
+            this.lastCaptureDataUrl = activeSnap.previewDataUrl;
+          }
+          if (
+            this.overlayState.status !== 'ready' ||
+            this.overlayState.current?.id !== fastMatch.id
+          ) {
+            this.overlayState = { status: 'ready', current: fastMatch };
+            this.notify();
+          }
+          return fastMatch;
+        }
 
-          if (!alreadySettledSameLine) {
-            const maxChecks = isFromAutoWatch ? 5 : 1;
-            const settleDelayMs = isFromAutoWatch ? 150 : 95;
-            for (let check = 0; check < maxChecks; check++) {
-              await delay(settleDelayMs);
-              const nextSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
-              if (!hasReadableDialogueText(nextSnap.extracted)) {
-                this.clearActiveDialogue();
-                return null;
-              }
-              const nextCompSig = buildCompletenessSignature(nextSnap.extracted);
-              activeSnap = nextSnap;
-              if (nextCompSig === currCompSig) {
-                break;
-              }
-              currCompSig = nextCompSig;
+        // Fast Smart Typewriter Gate: waits cleanly while real characters grow, yet exits in ~78ms
+        // for already-settled subtitles even when 1-char OCR punctuation flickers over 3D scenes.
+        if (activeSnap.supportsMultiPass) {
+          let currCompSig = buildCompletenessSignature(activeSnap.extracted);
+          let currGrowthLen = countAlphanumericGrowthChars(currCompSig);
+          const maxChecks = isFromAutoWatch ? 5 : 1;
+
+          for (let check = 0; check < maxChecks; check++) {
+            await delay(check === 0 ? 78 : 92);
+            const nextSnap = await this.readSingleOcrSnapshot(!isFromAutoWatch);
+            if (!hasReadableDialogueText(nextSnap.extracted)) {
+              this.clearActiveDialogue();
+              return null;
             }
+            const nextCompSig = buildCompletenessSignature(nextSnap.extracted);
+            const nextGrowthLen = countAlphanumericGrowthChars(nextCompSig);
+            const choiceGrew =
+              nextSnap.extracted.choicesHint.length > activeSnap.extracted.choicesHint.length;
+            const textGrew = nextGrowthLen > currGrowthLen + 1 || choiceGrew;
+
+            if (textGrew) {
+              activeSnap = nextSnap;
+              currCompSig = nextCompSig;
+              currGrowthLen = nextGrowthLen;
+              continue;
+            }
+
+            if (nextGrowthLen >= currGrowthLen) {
+              activeSnap = nextSnap;
+            }
+            break;
           }
         }
 
         if (activeSnap.previewDataUrl) {
           this.lastCaptureDataUrl = activeSnap.previewDataUrl;
+          previewDataUrlForResult = activeSnap.previewDataUrl;
         }
 
-        // Stamp stability detector with the settled final frame so partial typewriter frames never re-trigger
+        // Stamp stability detector asynchronously so we don't stall the outgoing AI request
         if (this.localOcr.extractFromScreenRegion && activeSnap.supportsMultiPass) {
-          try {
-            const bmp = await this.screenCapture.captureBitmapOnly(this.settings.captureRegion);
-            this.stability.markTranslated(
-              computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
-            );
-          } catch {
-            // Non-fatal if background stability probe skipped
+          void this.screenCapture
+            .captureBitmapOnly(this.settings.captureRegion)
+            .then((bmp) => {
+              this.stability.markTranslated(
+                computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
+              );
+            })
+            .catch(() => undefined);
+        }
+
+        // Re-check anti-repeat after typewriter settles
+        const settledMatch = this.findUninterruptedRepeat(
+          activeSnap.extracted,
+          isFromAutoWatch,
+          previousCurrent
+        );
+        if (settledMatch) {
+          this.lastActiveSource = toDedupSourceSnapshot(
+            activeSnap.extracted,
+            this.settings.arabicStyle
+          );
+          if (
+            this.overlayState.status !== 'ready' ||
+            this.overlayState.current?.id !== settledMatch.id
+          ) {
+            this.overlayState = { status: 'ready', current: settledMatch };
+            this.notify();
           }
+          return settledMatch;
         }
 
         const { speakerHint, bodyText, choicesHint } = activeSnap.extracted;
-        const dedupSig = `${this.settings.arabicStyle}:${normalizeForDedup(
-          `${speakerHint ?? ''}|${bodyText}|${choicesHint.join('|')}`
-        )}`;
+        const lookupKey = buildLookupKeyFromExtracted(activeSnap.extracted);
+        activeSourceSnap = toDedupSourceSnapshot(
+          activeSnap.extracted,
+          this.settings.arabicStyle
+        );
 
-        // During Auto-Watch over moving 3D scenes, if the complete subtitle text hasn't changed, keep steady!
-        if (
-          isFromAutoWatch &&
-          previousCurrent &&
-          dedupSig.length > 4 &&
-          dedupSig === this.lastDedupSignature
-        ) {
-          this.overlayState = { status: 'ready', current: previousCurrent };
-          this.notify();
-          return previousCurrent;
-        }
-
-        const lookupKey =
-          choicesHint.length > 0 ? `${bodyText}\n${choicesHint.join('\n')}` : bodyText;
         const cached = this.memory.lookupBySource(lookupKey, this.settings.arabicStyle);
         if (cached) {
-          this.lastDedupSignature = dedupSig;
+          this.lastActiveSource = activeSourceSnap;
+          const isUninterruptedSame =
+            this.lastPublishedEntry !== null &&
+            this.lastPublishedEntry.style === this.settings.arabicStyle &&
+            (areDialoguesNearDuplicate(lookupKey, this.lastPublishedEntry.bodyKey) ||
+              areArabicOutputsEquivalent(
+                cached.arabicRaw,
+                cached.choices,
+                this.lastPublishedEntry.translation.arabicRaw,
+                this.lastPublishedEntry.translation.choices
+              ));
+
           const cachedClean: DialogueTranslation = {
             ...cached,
             previewDataUrl: undefined
           };
+          this.lastPublishedEntry = {
+            ...activeSourceSnap,
+            translation: cachedClean,
+            publishedAt: Date.now()
+          };
           this.overlayState = { status: 'ready', current: cachedClean };
           this.notify();
-          for (const dl of this.dialogueListeners) {
-            dl(cachedClean, this.settings);
+
+          if (!isUninterruptedSame) {
+            for (const dl of this.dialogueListeners) {
+              dl(cachedClean, this.settings);
+            }
           }
           return cachedClean;
         }
@@ -513,7 +654,7 @@ export class TranslationService {
         if (!payload.speakerOriginal && speakerHint) {
           payload.speakerOriginal = speakerHint;
         }
-        this.lastDedupSignature = dedupSig;
+        this.lastActiveSource = activeSourceSnap;
       }
 
       if (!payload.hasDialogue || (!payload.arabic.trim() && payload.choices.length === 0)) {
@@ -522,28 +663,40 @@ export class TranslationService {
       }
 
       if (provider.supportsVision(this.settings) && payload.original) {
-        const visionSig = `${this.settings.arabicStyle}:${normalizeForDedup(payload.original)}`;
-        if (
-          isFromAutoWatch &&
-          previousCurrent &&
-          visionSig.length > 4 &&
-          visionSig === this.lastDedupSignature
-        ) {
-          this.overlayState = { status: 'ready', current: previousCurrent };
+        const visionExtracted: ExtractedGameDialogue = {
+          speakerHint: payload.speakerOriginal ?? payload.speaker ?? null,
+          bodyText: payload.original,
+          choicesHint: []
+        };
+        const visionRepeat = this.findUninterruptedRepeat(
+          visionExtracted,
+          isFromAutoWatch,
+          previousCurrent
+        );
+        if (visionRepeat) {
+          this.lastActiveSource = toDedupSourceSnapshot(
+            visionExtracted,
+            this.settings.arabicStyle
+          );
+          this.overlayState = { status: 'ready', current: visionRepeat };
           this.notify();
-          return previousCurrent;
+          return visionRepeat;
         }
-        this.lastDedupSignature = visionSig;
+        activeSourceSnap = toDedupSourceSnapshot(
+          visionExtracted,
+          this.settings.arabicStyle
+        );
+        this.lastActiveSource = activeSourceSnap;
       }
 
       const finalized = this.buildFinalTranslation(
         payload,
         provider.id,
-        Date.now() - startedAt
+        Date.now() - startedAt,
+        previewDataUrlForResult
       );
 
-      this.recordAndPublish(finalized);
-      return finalized;
+      return this.recordAndPublish(finalized, activeSourceSnap);
     } catch (err: unknown) {
       const appErr =
         err instanceof AppError
@@ -687,6 +840,12 @@ export class TranslationService {
       ? normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.speaker))
       : null;
 
+    const dedupedBodyArabic = stripRedundantSpeakerPrefix(
+      cleanArabic,
+      cleanSpeaker,
+      payload.speakerOriginal
+    );
+
     const formattedChoices = (payload.choices ?? []).map((c, idx) => ({
       index: c.index ?? idx + 1,
       arabic: formatArabicSubtitle(c.arabic),
@@ -703,10 +862,10 @@ export class TranslationService {
         payload.speakerOriginal && payload.speakerOriginal !== 'null'
           ? payload.speakerOriginal
           : null,
-      arabicRaw: cleanArabic,
+      arabicRaw: dedupedBodyArabic,
       arabicSpoken: cleanSpoken || undefined,
-      arabicFormatted: formatArabicSubtitle(cleanArabic),
-      arabicLines: balanceArabicSubtitleLines(cleanArabic, maxChars),
+      arabicFormatted: formatArabicSubtitle(dedupedBodyArabic),
+      arabicLines: balanceArabicSubtitleLines(dedupedBodyArabic, maxChars),
       choices: formattedChoices,
       originalText: payload.original.trim(),
       providerUsed: providerId,
@@ -716,13 +875,69 @@ export class TranslationService {
     };
   }
 
-  private recordAndPublish(finalized: DialogueTranslation): void {
-    this.memory.record(finalized, this.settings.arabicStyle);
-    this.history = [finalized, ...this.history].slice(0, 20);
+  private recordAndPublish(
+    finalized: DialogueTranslation,
+    sourceSnap: DedupSourceSnapshot | null = null
+  ): DialogueTranslation {
+    const prevPublished = this.lastPublishedEntry;
+    if (
+      prevPublished &&
+      prevPublished.style === this.settings.arabicStyle &&
+      Date.now() - prevPublished.publishedAt <= REAPPEAR_SUPPRESS_MS &&
+      areArabicOutputsEquivalent(
+        finalized.arabicRaw,
+        finalized.choices,
+        prevPublished.translation.arabicRaw,
+        prevPublished.translation.choices
+      )
+    ) {
+      this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+      const preserved = prevPublished.translation;
+      if (
+        this.overlayState.status !== 'ready' ||
+        this.overlayState.current?.id !== preserved.id
+      ) {
+        this.overlayState = { status: 'ready', current: preserved };
+        this.notify();
+      }
+      return preserved;
+    }
+
+    this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+
+    const topHistory = this.history[0];
+    const isDuplicateTop =
+      topHistory &&
+      areArabicOutputsEquivalent(
+        topHistory.arabicRaw,
+        topHistory.choices,
+        finalized.arabicRaw,
+        finalized.choices
+      );
+    if (!isDuplicateTop) {
+      this.history = [finalized, ...this.history].slice(0, 20);
+    }
+
+    const effectiveSnap: DedupSourceSnapshot = sourceSnap ?? {
+      style: this.settings.arabicStyle,
+      speakerHint: finalized.speakerOriginal,
+      bodyKey: finalized.originalText,
+      compositeKey: finalized.speakerOriginal
+        ? `${finalized.speakerOriginal}: ${finalized.originalText}`
+        : finalized.originalText
+    };
+    this.lastActiveSource = effectiveSnap;
+    this.lastPublishedEntry = {
+      ...effectiveSnap,
+      translation: finalized,
+      publishedAt: Date.now()
+    };
+
     this.overlayState = { status: 'ready', current: finalized };
     this.notify();
     for (const dl of this.dialogueListeners) {
       dl(finalized, this.settings);
     }
+    return finalized;
   }
 }

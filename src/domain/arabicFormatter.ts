@@ -30,6 +30,35 @@ export function cleanMarkdownAndQuotes(raw: string): string {
   return cleaned.trim();
 }
 
+/**
+ * Strips an accidentally echoed speaker prefix (`داتش: ...` or `DUTCH: ...`) from the start of
+ * the localized dialogue body when the speaker badge is already populated separately.
+ */
+export function stripRedundantSpeakerPrefix(
+  arabicText: string,
+  speakerAr: string | null | undefined,
+  speakerOriginal: string | null | undefined
+): string {
+  let trimmed = arabicText.trim();
+  const candidates = [speakerAr?.trim(), speakerOriginal?.trim()].filter(
+    (s): s is string => Boolean(s && s.length >= 2)
+  );
+  if (candidates.length === 0 || !trimmed) {
+    return trimmed;
+  }
+
+  for (const name of candidates) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixRx = new RegExp(`^${escaped}\\s*[:：\\-—]\\s*(.+)$`, 'i');
+    const match = trimmed.match(prefixRx);
+    if (match && match[1].trim().length > 0) {
+      trimmed = match[1].trim();
+      break;
+    }
+  }
+  return trimmed;
+}
+
 export function normalizeArabicPunctuation(input: string): string {
   if (!ARABIC_CHAR_REGEX.test(input)) {
     return input;

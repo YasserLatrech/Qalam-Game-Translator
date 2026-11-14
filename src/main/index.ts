@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AppError } from '../application/ports';
 import { TranslationService } from '../application/translationService';
+import { canonicalizeArabicForDedup } from '../domain/dialogueExtractor';
 import { ElectronScreenCapture } from '../infrastructure/capture/electronScreenCapture';
 import { WindowsNativeOcr } from '../infrastructure/ocr/windowsNativeOcr';
 import { GeminiProvider } from '../infrastructure/providers/geminiProvider';
@@ -57,6 +58,18 @@ let systemTray: Tray | null = null;
 let watchTimer: NodeJS.Timeout | null = null;
 let idleTicks = 0;
 let speechSeq = 0;
+const VOICE_REPEAT_SUPPRESS_MS = 20_000;
+let lastSpokenArabicCanon = '';
+let lastSpokenVoiceId = '';
+let lastSpokenAt = 0;
+let lastSpokenUtteranceId = '';
+
+function resetSpokenSpeechMemory(): void {
+  lastSpokenArabicCanon = '';
+  lastSpokenVoiceId = '';
+  lastSpokenAt = 0;
+  lastSpokenUtteranceId = '';
+}
 
 /**
  * Resolves external resource files (`win-ocr-worker.ps1`, `icon.ico`) reliably in both
@@ -109,10 +122,22 @@ async function speakArabicLine(
   const cleaned = rawText.trim();
   if (!cleaned) return false;
 
+  const isPreview = utteranceId.startsWith('preview-');
+  const canonSpeech = canonicalizeArabicForDedup(cleaned);
+  if (
+    !isPreview &&
+    ((utteranceId && utteranceId === lastSpokenUtteranceId) ||
+      (canonSpeech.length > 0 &&
+        canonSpeech === lastSpokenArabicCanon &&
+        settings.voice.voiceId === lastSpokenVoiceId &&
+        Date.now() - lastSpokenAt <= VOICE_REPEAT_SUPPRESS_MS))
+  ) {
+    return false;
+  }
+
   const clauses = splitArabicIntoSmoothClauses(cleaned);
   if (clauses.length === 0) return false;
 
-  const isPreview = utteranceId.startsWith('preview-');
   const seq = ++speechSeq;
   const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
 
@@ -137,6 +162,10 @@ async function speakArabicLine(
     if (!activeCurr || activeCurr.id !== utteranceId) {
       return false;
     }
+    lastSpokenArabicCanon = canonSpeech;
+    lastSpokenVoiceId = settings.voice.voiceId;
+    lastSpokenAt = Date.now();
+    lastSpokenUtteranceId = utteranceId;
   }
 
   const firstPayload: VoiceAudioPayload = {
@@ -190,13 +219,13 @@ function restartWatchLoop(): void {
       return;
     }
     const currSnap = service.getSnapshot();
-    const baseMs = Math.max(180, currSnap.settings.watchIntervalMs);
-    // Fast 95ms settle probe while typewriter text is actively printing; gentle 500ms idle backoff after ~4s static
+    const baseMs = Math.max(150, currSnap.settings.watchIntervalMs);
+    // Snappy 75ms settle probe while typewriter text is printing; gentle 280ms cap after idle pauses
     const delayMs =
       currSnap.overlayState.status === 'stabilizing'
-        ? 95
-        : idleTicks >= 15
-          ? Math.max(baseMs, 500)
+        ? 75
+        : idleTicks >= 20
+          ? Math.max(baseMs, 280)
           : baseMs;
 
     watchTimer = setTimeout(async () => {
@@ -255,6 +284,8 @@ function refreshTrayMenu(): void {
         const nextEnabled = !currVoice.enabled;
         if (!nextEnabled) {
           stopActiveSpeech();
+        } else {
+          resetSpokenSpeechMemory();
         }
         void service.updateSettings({
           voice: { ...currVoice, enabled: nextEnabled }
@@ -314,7 +345,7 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     service.setAutoWatchingState(next);
     restartWatchLoop();
     if (next) {
-      void service.translateCurrentScreen().catch(() => undefined);
+      void service.translateCurrentScreen(true).catch(() => undefined);
     }
   });
 
@@ -344,6 +375,8 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     const nextEnabled = !currVoice.enabled;
     if (!nextEnabled) {
       stopActiveSpeech();
+    } else {
+      resetSpokenSpeechMemory();
     }
     void service.updateSettings({
       voice: { ...currVoice, enabled: nextEnabled }
@@ -373,6 +406,8 @@ function wireIpcHandlers(): void {
         }
         if (patch.voice?.enabled === false) {
           stopActiveSpeech();
+        } else if (patch.voice?.enabled === true || patch.voice?.voiceId !== undefined) {
+          resetSpokenSpeechMemory();
         }
         if (patch.hotkeys) {
           registerGlobalHotkeys(updated);
@@ -446,12 +481,12 @@ function wireIpcHandlers(): void {
             overlayVisible: true
           });
           windowManager.applyOverlaySettings(updated);
-          // Automatically enable Auto-Watch & run immediate translation (~35ms) so gameplay translates live!
+          // Automatically enable Auto-Watch & run immediate translation (~65ms after selector hides)
           service.setAutoWatchingState(true);
           restartWatchLoop();
           setTimeout(() => {
-            void service?.translateCurrentScreen(false).catch(() => undefined);
-          }, 35);
+            void service?.translateCurrentScreen(true).catch(() => undefined);
+          }, 65);
         }
         return { success: true, data: region };
       } catch (err) {
@@ -487,6 +522,7 @@ function wireIpcHandlers(): void {
   ipcMain.handle('qalam:clear-memory', (): ApiResponse<boolean> => {
     try {
       stopActiveSpeech();
+      resetSpokenSpeechMemory();
       service?.clearContextMemory();
       return { success: true, data: true };
     } catch (err) {

@@ -115,7 +115,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   arabicStyle: 'cinematic_fusha',
   gameGenre: 'rpg_fantasy',
   sourceLanguage: 'auto',
-  watchIntervalMs: 260,
+  watchIntervalMs: 180,
   captureRegion: null,
   overlayBounds: null,
   overlayVisible: true,

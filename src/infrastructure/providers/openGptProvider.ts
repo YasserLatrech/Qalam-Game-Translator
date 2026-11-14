@@ -84,18 +84,18 @@ export class OpenGptProvider implements AiTranslatorPort {
         body: {
           model: openAiModel,
           messages,
-          temperature: 0.3,
+          temperature: 0.25,
           max_tokens: 300,
           response_format: { type: 'json_object' }
         },
-        timeoutMs: 7500
+        timeoutMs: 6500
       });
       if (directResult) {
         return directResult;
       }
     }
 
-    // Tier 2: Sub-Second OpenRouter Cascade (`google/gemini-2.5-flash` ~700ms -> `openai/gpt-4.1-mini` -> `openrouter/free`)
+    // Tier 2: Sub-Second OpenRouter Cascade (`google/gemini-2.5-flash` ~700-950ms -> `google/gemini-2.5-flash-lite` -> `openai/gpt-4.1-mini`)
     if (keys.openrouterKey) {
       const preferredOrModel =
         settings.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash';
@@ -103,12 +103,13 @@ export class OpenGptProvider implements AiTranslatorPort {
         new Set([
           preferredOrModel,
           'google/gemini-2.5-flash',
-          'openai/gpt-4.1-mini',
-          'openrouter/free'
+          'google/gemini-2.5-flash-lite',
+          'openai/gpt-4.1-mini'
         ])
       );
 
       for (const model of candidateModels) {
+        const supportsJsonObject = /^(?:openai|google)\//i.test(model);
         const orResult = await this.tryChatEndpoint({
           endpoint: 'https://openrouter.ai/api/v1/chat/completions',
           apiKey: keys.openrouterKey,
@@ -120,14 +121,55 @@ export class OpenGptProvider implements AiTranslatorPort {
             model,
             messages,
             ...(model.includes('gemini-2.5') ? { reasoning: { effort: 'none' } } : {}),
-            temperature: 0.3,
+            ...(supportsJsonObject ? { response_format: { type: 'json_object' } } : {}),
+            provider: { sort: 'latency' },
+            temperature: 0.25,
             max_tokens: 300
           },
-          timeoutMs: 7500
+          timeoutMs: 6500
         });
         if (orResult) {
           return orResult;
         }
+      }
+    }
+
+    // Tier 2.5: Direct Groq / DeepSeek Open Keys if present cleanly before public keyless
+    if (keys.groqKey) {
+      const groqModel =
+        settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+      const groqResult = await this.tryChatEndpoint({
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey: keys.groqKey,
+        body: {
+          model: groqModel,
+          messages,
+          temperature: 0.25,
+          max_tokens: 300
+        },
+        timeoutMs: 5500
+      });
+      if (groqResult) {
+        return groqResult;
+      }
+    }
+
+    if (keys.deepseekKey) {
+      const dsModel = settings.credentials.deepseekModel.trim() || 'deepseek-chat';
+      const dsResult = await this.tryChatEndpoint({
+        endpoint: 'https://api.deepseek.com/chat/completions',
+        apiKey: keys.deepseekKey,
+        body: {
+          model: dsModel,
+          messages,
+          temperature: 0.25,
+          max_tokens: 300,
+          response_format: { type: 'json_object' }
+        },
+        timeoutMs: 6500
+      });
+      if (dsResult) {
+        return dsResult;
       }
     }
 
@@ -138,7 +180,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         model: 'openai-fast',
         messages,
         reasoning_effort: 'low',
-        temperature: 0.3,
+        temperature: 0.25,
         max_tokens: 300
       },
       timeoutMs: 7500
