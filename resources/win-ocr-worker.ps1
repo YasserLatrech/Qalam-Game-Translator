@@ -160,21 +160,27 @@ function Convert-BitmapToOcrBytes([System.Drawing.Bitmap]$srcBmp) {
   $sampleColor = $srcBmp.GetPixel(0, 0)
   $fillColor = [System.Drawing.Color]::FromArgb(255, $sampleColor.R, $sampleColor.G, $sampleColor.B)
 
-  $ocrBmp = New-Object System.Drawing.Bitmap($outW, $outH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-  $gu = [System.Drawing.Graphics]::FromImage($ocrBmp)
-  $gu.Clear($fillColor)
-  $gu.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-  $gu.DrawImage($srcBmp, $pad, $pad, $scaledW, $scaledH)
-  $gu.Dispose()
+  $ocrBmp = $null
+  $gu = $null
+  $msOcr = $null
+  try {
+    $ocrBmp = New-Object System.Drawing.Bitmap($outW, $outH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $gu = [System.Drawing.Graphics]::FromImage($ocrBmp)
+    $gu.Clear($fillColor)
+    $gu.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $gu.DrawImage($srcBmp, $pad, $pad, $scaledW, $scaledH)
+    $gu.Dispose()
+    $gu = $null
 
-  $msOcr = New-Object System.IO.MemoryStream
-  $ocrBmp.Save($msOcr, [System.Drawing.Imaging.ImageFormat]::Bmp)
-  [byte[]]$bmpBytes = $msOcr.ToArray()
-  $msOcr.Dispose()
-  $ocrBmp.Dispose()
-
-  # Unary comma prevents PowerShell from unrolling a 1MB+ byte[] element-by-element across the pipeline!
-  return ,$bmpBytes
+    $msOcr = New-Object System.IO.MemoryStream
+    $ocrBmp.Save($msOcr, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    [byte[]]$bmpBytes = $msOcr.ToArray()
+    return ,$bmpBytes
+  } finally {
+    if ($null -ne $gu) { try { $gu.Dispose() } catch {} }
+    if ($null -ne $msOcr) { try { $msOcr.Dispose() } catch {} }
+    if ($null -ne $ocrBmp) { try { $ocrBmp.Dispose() } catch {} }
+  }
 }
 
 # Pre-warm default English/Latin OCR dictionary immediately so the first game line takes ~30ms
@@ -196,32 +202,46 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $ch = [Math]::Max(20, [int]$req.height)
       $wantPreview = ($req.PSObject.Properties['includePreview'] -and [bool]$req.includePreview)
 
-      $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-      $g = [System.Drawing.Graphics]::FromImage($bmp)
-      $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
-      $g.Dispose()
-
+      $bmp = $null
+      $g = $null
+      $thumb = $null
+      $gt = $null
+      $msThumb = $null
+      $bmpBytes = $null
       $previewB64 = $null
-      if ($wantPreview) {
-        $tw = [Math]::Min(360, $cw)
-        $th = [Math]::Max(20, [int][Math]::Round(($ch * $tw) / [double]$cw))
-        $thumb = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-        $gt = [System.Drawing.Graphics]::FromImage($thumb)
-        $gt.DrawImage($bmp, 0, 0, $tw, $th)
-        $gt.Dispose()
-        $msThumb = New-Object System.IO.MemoryStream
-        if ($null -ne $jpegCodec) {
-          $thumb.Save($msThumb, $jpegCodec, $jpegEncoderParams)
-        } else {
-          $thumb.Save($msThumb, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-        }
-        $previewB64 = [Convert]::ToBase64String($msThumb.ToArray())
-        $thumb.Dispose()
-        $msThumb.Dispose()
-      }
 
-      $bmpBytes = Convert-BitmapToOcrBytes $bmp
-      $bmp.Dispose()
+      try {
+        $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
+        $g.Dispose()
+        $g = $null
+
+        if ($wantPreview) {
+          $tw = [Math]::Min(360, $cw)
+          $th = [Math]::Max(20, [int][Math]::Round(($ch * $tw) / [double]$cw))
+          $thumb = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+          $gt = [System.Drawing.Graphics]::FromImage($thumb)
+          $gt.DrawImage($bmp, 0, 0, $tw, $th)
+          $gt.Dispose()
+          $gt = $null
+          $msThumb = New-Object System.IO.MemoryStream
+          if ($null -ne $jpegCodec) {
+            $thumb.Save($msThumb, $jpegCodec, $jpegEncoderParams)
+          } else {
+            $thumb.Save($msThumb, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          }
+          $previewB64 = [Convert]::ToBase64String($msThumb.ToArray())
+        }
+
+        $bmpBytes = Convert-BitmapToOcrBytes $bmp
+      } finally {
+        if ($null -ne $gt) { try { $gt.Dispose() } catch {} }
+        if ($null -ne $msThumb) { try { $msThumb.Dispose() } catch {} }
+        if ($null -ne $thumb) { try { $thumb.Dispose() } catch {} }
+        if ($null -ne $g) { try { $g.Dispose() } catch {} }
+        if ($null -ne $bmp) { try { $bmp.Dispose() } catch {} }
+      }
 
       $ocrOut = Invoke-WinRtOcrFromBytes $bmpBytes ([string]$req.lang)
       $bmpBytes = $null
@@ -249,16 +269,25 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $cw = [Math]::Max(20, [int]$req.width)
       $ch = [Math]::Max(20, [int]$req.height)
 
-      $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-      $g = [System.Drawing.Graphics]::FromImage($bmp)
-      $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
-      $g.Dispose()
+      $bmp = $null
+      $g = $null
+      $ms = $null
+      $b64Out = $null
+      try {
+        $bmp = New-Object System.Drawing.Bitmap($cw, $ch, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)), [System.Drawing.CopyPixelOperation]::SourceCopy)
+        $g.Dispose()
+        $g = $null
 
-      $ms = New-Object System.IO.MemoryStream
-      $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-      $b64Out = [Convert]::ToBase64String($ms.ToArray())
-      $bmp.Dispose()
-      $ms.Dispose()
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $b64Out = [Convert]::ToBase64String($ms.ToArray())
+      } finally {
+        if ($null -ne $ms) { try { $ms.Dispose() } catch {} }
+        if ($null -ne $g) { try { $g.Dispose() } catch {} }
+        if ($null -ne $bmp) { try { $bmp.Dispose() } catch {} }
+      }
 
       $respCap = @{
         id = $req.id
@@ -275,11 +304,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     }
 
     $inBytes = [Convert]::FromBase64String([string]$req.base64)
-    $msIn = New-Object System.IO.MemoryStream(, $inBytes)
-    $inBmp = [System.Drawing.Bitmap]::FromStream($msIn)
-    $paddedBytes = Convert-BitmapToOcrBytes $inBmp
-    $inBmp.Dispose()
-    $msIn.Dispose()
+    $msIn = $null
+    $inBmp = $null
+    try {
+      $msIn = New-Object System.IO.MemoryStream(, $inBytes)
+      $inBmp = [System.Drawing.Bitmap]::FromStream($msIn)
+      $paddedBytes = Convert-BitmapToOcrBytes $inBmp
+    } finally {
+      if ($null -ne $inBmp) { try { $inBmp.Dispose() } catch {} }
+      if ($null -ne $msIn) { try { $msIn.Dispose() } catch {} }
+    }
     $inBytes = $null
 
     $ocrOut = Invoke-WinRtOcrFromBytes $paddedBytes ([string]$req.lang)

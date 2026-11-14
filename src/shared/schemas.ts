@@ -104,7 +104,8 @@ export const AiStructuredPayloadSchema = z.object({
     )
     .optional()
     .default([]),
-  original: z.string().optional().default('')
+  original: z.string().optional().default(''),
+  isFallback: z.boolean().optional()
 });
 
 export type AiStructuredPayload = z.infer<typeof AiStructuredPayloadSchema>;

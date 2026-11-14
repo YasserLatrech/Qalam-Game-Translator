@@ -181,4 +181,113 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('fast-fails OpenRouter 402 credit limit directly to openrouter/free with reasoning excluded and remembers cooldown', async () => {
+    const calledModels: string[] = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      const model = String(parsedBody.model ?? '');
+      calledModels.push(model);
+
+      if (model !== 'openrouter/free') {
+        return new Response(
+          JSON.stringify({ error: { message: 'Prompt tokens limit exceeded', code: 402 } }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      expect(parsedBody.reasoning).toEqual({ effort: 'none', exclude: true });
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"hasDialogue":true,"kind":"dialogue","speaker":"فيزيمير","arabic":"استعد يا جيرالت!","choices":[]}'
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-low-credit',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const res1 = await provider.translateFromText('Stay ready!', 'sys', DEFAULT_APP_SETTINGS);
+    expect(res1.arabic).toBe('استعد يا جيرالت!');
+    expect(calledModels).toEqual(['google/gemini-2.5-flash', 'openrouter/free']);
+
+    // Second line within cooldown skips paid loop completely
+    const res2 = await provider.translateFromText('Watch out!', 'sys', DEFAULT_APP_SETTINGS);
+    expect(res2.arabic).toBe('استعد يا جيرالت!');
+    expect(calledModels).toEqual([
+      'google/gemini-2.5-flash',
+      'openrouter/free',
+      'openrouter/free'
+    ]);
+  });
+
+  it('advances past HTTP 200 empty reasoning completions onto keyless Public Open GPT', async () => {
+    const urls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const urlStr = String(url);
+      urls.push(urlStr);
+
+      if (urlStr.includes('openrouter.ai')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: null } }]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"hasDialogue":true,"kind":"dialogue","speaker":null,"arabic":"الطريق مغلق، لا تلتفت للخلف.","choices":[]}'
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-empty-test',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const customSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        openrouterModel: 'openrouter/free'
+      }
+    };
+
+    const res = await provider.translateFromText('Keep moving!', 'sys', customSettings);
+    expect(res.arabic).toBe('الطريق مغلق، لا تلتفت للخلف.');
+    expect(urls.some((u) => u.includes('pollinations.ai'))).toBe(true);
+  });
 });

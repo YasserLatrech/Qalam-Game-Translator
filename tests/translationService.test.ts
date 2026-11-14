@@ -441,4 +441,82 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(parsed.speakerHint).toBe('VESEMIR');
     expect(parsed.bodyText).toBe('Stay sharp, we are sitting ducks out here!');
   });
+
+  it('does not cache emergency isFallback output into DialogueContextMemory so AI recovers cleanly later', async () => {
+    const mocks = createMocks({
+      activeProvider: 'quick_free',
+      watchIntervalMs: 180
+    });
+
+    let useFallback = true;
+    const lineA = 'VESEMIR:\nHold your nerve until dawn breaks.';
+    const lineB = 'GERALT:\nI hear something in the fog.';
+    let currentLine = lineA;
+
+    mocks.localOcr.extractText = vi.fn(async () => currentLine);
+    mocks.quickFreeMock.translateFromText = vi.fn(async () =>
+      useFallback
+        ? {
+            hasDialogue: true,
+            kind: 'dialogue' as const,
+            speaker: 'فيزيمير',
+            speakerOriginal: 'VESEMIR',
+            arabic: 'تمالك أعصابك (ترجمة طوارئ مؤقتة)',
+            choices: [],
+            original: 'Hold your nerve until dawn breaks.',
+            isFallback: true
+          }
+        : {
+            hasDialogue: true,
+            kind: 'dialogue' as const,
+            speaker: 'فيزيمير',
+            speakerOriginal: 'VESEMIR',
+            arabic: 'اثبت على أعصابك حتى ينبلج الفجر.',
+            choices: [],
+            original: 'Hold your nerve until dawn breaks.'
+          }
+    );
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      mocks.localOcr,
+      mocks.providers
+    );
+    await service.initialize();
+
+    const first = await service.translateCurrentScreen(false);
+    expect(first?.arabicRaw).toContain('طوارئ');
+
+    // Switch scene to line B so previous active line clears cleanly, then return to line A with AI restored
+    useFallback = false;
+    currentLine = lineB;
+    mocks.quickFreeMock.translateFromText = vi.fn(async (prompt: string) =>
+      prompt.includes('fog')
+        ? {
+            hasDialogue: true,
+            kind: 'dialogue' as const,
+            speaker: 'جيرالت',
+            speakerOriginal: 'GERALT',
+            arabic: 'أسمع شيئاً يتحرك وسط الضباب.',
+            choices: [],
+            original: 'I hear something in the fog.'
+          }
+        : {
+            hasDialogue: true,
+            kind: 'dialogue' as const,
+            speaker: 'فيزيمير',
+            speakerOriginal: 'VESEMIR',
+            arabic: 'اثبت على أعصابك حتى ينبلج الفجر.',
+            choices: [],
+            original: 'Hold your nerve until dawn breaks.'
+          }
+    );
+
+    await service.translateCurrentScreen(false);
+    currentLine = lineA;
+    const recovered = await service.translateCurrentScreen(false);
+    expect(recovered?.fromCache).toBe(false);
+    expect(recovered?.arabicRaw).toBe('اثبت على أعصابك حتى ينبلج الفجر.');
+  });
 });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, Check, Copy, Cpu, History, Trash2, X, Zap } from 'lucide-react';
 import type {
   AppSettings,
@@ -51,6 +51,17 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
   const [newTargetTerm, setNewTargetTerm] = useState('');
   const [newGenderHint, setNewGenderHint] = useState<'male' | 'female' | 'neutral'>('neutral');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -251,15 +262,12 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
                             }
                             onChange={(e) => {
                               const val = e.target.value.trim();
-                              if (val.startsWith('sk-or-')) {
-                                updateCredentials({ openrouterApiKey: e.target.value });
+                              if (!val) {
+                                updateCredentials({ openrouterApiKey: '', openaiApiKey: '' });
+                              } else if (val.startsWith('sk-or-')) {
+                                updateCredentials({ openrouterApiKey: val, openaiApiKey: '' });
                               } else {
-                                updateCredentials({
-                                  openaiApiKey: e.target.value,
-                                  openrouterApiKey: val
-                                    ? settings.credentials.openrouterApiKey
-                                    : ''
-                                });
+                                updateCredentials({ openaiApiKey: val, openrouterApiKey: '' });
                               }
                             }}
                           />

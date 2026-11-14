@@ -145,6 +145,8 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
       body.provider = { sort: 'latency' };
       if (model.includes('gemini-2.5')) {
         body.reasoning = { effort: 'none' };
+      } else if (model === 'openrouter/free' || model.includes(':free')) {
+        body.reasoning = { effort: 'none', exclude: true };
       }
     }
 
@@ -164,7 +166,14 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
       );
     }
 
-    const content = data.choices?.[0]?.message?.content ?? '';
+    const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+    if (!content) {
+      throw new AppError(
+        `${this.cfg.id} returned empty completion content`,
+        'PROVIDER_EMPTY_RESPONSE',
+        `عاد ${this.cfg.labelAr} بردّ فارغ — جرّب موديلاً أسرع مثل google/gemini-2.5-flash أو openrouter/free`
+      );
+    }
     return parseAiStructuredResponse(content);
   }
 }

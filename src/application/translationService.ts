@@ -696,7 +696,7 @@ export class TranslationService {
         previewDataUrlForResult
       );
 
-      return this.recordAndPublish(finalized, activeSourceSnap);
+      return this.recordAndPublish(finalized, activeSourceSnap, Boolean(payload.isFallback));
     } catch (err: unknown) {
       const appErr =
         err instanceof AppError
@@ -767,7 +767,7 @@ export class TranslationService {
         Date.now() - startedAt
       );
 
-      this.recordAndPublish(finalized);
+      this.recordAndPublish(finalized, null, Boolean(payload.isFallback));
       return finalized;
     } catch (err: unknown) {
       const appErr =
@@ -877,7 +877,8 @@ export class TranslationService {
 
   private recordAndPublish(
     finalized: DialogueTranslation,
-    sourceSnap: DedupSourceSnapshot | null = null
+    sourceSnap: DedupSourceSnapshot | null = null,
+    skipMemoryCache = false
   ): DialogueTranslation {
     const prevPublished = this.lastPublishedEntry;
     if (
@@ -891,7 +892,9 @@ export class TranslationService {
         prevPublished.translation.choices
       )
     ) {
-      this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+      if (!skipMemoryCache) {
+        this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+      }
       const preserved = prevPublished.translation;
       if (
         this.overlayState.status !== 'ready' ||
@@ -903,7 +906,9 @@ export class TranslationService {
       return preserved;
     }
 
-    this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+    if (!skipMemoryCache) {
+      this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
+    }
 
     const topHistory = this.history[0];
     const isDuplicateTop =

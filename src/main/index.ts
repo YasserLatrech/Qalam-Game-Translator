@@ -322,6 +322,23 @@ function setupSystemTray(iconPath: string): void {
   }
 }
 
+async function runManualTranslationWithCloak() {
+  if (!service || !screenCapture || !windowManager) {
+    throw new Error('Not ready');
+  }
+  // Cloak ControlDeck briefly during pixel grab so Qalam captures the game behind it
+  screenCapture.setManualCloakHook(() =>
+    windowManager!.temporarilyCloakDeckForCapture()
+  );
+  try {
+    return await screenCapture.runWithManualCloakIfSet(() =>
+      service!.translateCurrentScreen(false)
+    );
+  } finally {
+    screenCapture.setManualCloakHook(null);
+  }
+}
+
 function registerGlobalHotkeys(settings: AppSettings): void {
   globalShortcut.unregisterAll();
 
@@ -336,7 +353,7 @@ function registerGlobalHotkeys(settings: AppSettings): void {
   };
 
   tryReg(settings.hotkeys.translateOnce, () => {
-    void service?.translateCurrentScreen().catch(() => undefined);
+    void runManualTranslationWithCloak().catch(() => undefined);
   });
 
   tryReg(settings.hotkeys.toggleAutoWatch, () => {
@@ -424,19 +441,8 @@ function wireIpcHandlers(): void {
 
   ipcMain.handle('qalam:translate-now', async () => {
     try {
-      if (!service || !screenCapture || !windowManager) throw new Error('Not ready');
-      // Cloak ControlDeck briefly during pixel grab so Qalam captures the game behind it
-      screenCapture.setManualCloakHook(() =>
-        windowManager!.temporarilyCloakDeckForCapture()
-      );
-      try {
-        const res = await screenCapture.runWithManualCloakIfSet(() =>
-          service!.translateCurrentScreen(false)
-        );
-        return { success: true, data: res };
-      } finally {
-        screenCapture.setManualCloakHook(null);
-      }
+      const res = await runManualTranslationWithCloak();
+      return { success: true, data: res };
     } catch (err) {
       return { success: false, error: toErrorResponse(err) };
     }

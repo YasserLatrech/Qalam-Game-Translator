@@ -129,9 +129,31 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
       style={{
         ...containerStyle,
         position: 'relative',
-        width: '100%'
+        width: '100%',
+        ...(overlayState.status === 'error'
+          ? { borderColor: 'rgba(248, 113, 113, 0.58)' }
+          : {})
       }}
     >
+      {/* Non-intrusive live error badge when an update failed while keeping prior line */}
+      {overlayState.status === 'error' && (
+        <div
+          style={{
+            marginBottom: '6px',
+            padding: '4px 10px',
+            borderRadius: '8px',
+            background: 'rgba(127, 29, 29, 0.55)',
+            border: '1px solid rgba(248, 113, 113, 0.45)',
+            color: '#FECACA',
+            fontSize: '12.5px',
+            fontWeight: 600,
+            textAlign: 'center'
+          }}
+        >
+          <bdi dir="rtl">{overlayState.messageAr}</bdi>
+        </div>
+      )}
+
       {/* Subtle Live Telemetry Dot when next line is stabilizing/translating — zero layout shift */}
       {isBusy && (
         <span
