@@ -119,8 +119,16 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(result?.providerUsed).toBe('gemini');
     expect(result?.speaker).toBe('جيرالت');
     expect(result?.arabicFormatted).toContain('\u2066[RB]\u2069');
+    expect(mocks.screenCapture.captureFullFrame).toHaveBeenCalledWith(null, {
+      includePng: false
+    });
     expect(mocks.geminiMock.translateFromVision).toHaveBeenCalledTimes(1);
     expect(mocks.localOcr.extractText).not.toHaveBeenCalled();
+    expect(service.getWatchLoopState()).toEqual({
+      isAutoWatching: false,
+      watchIntervalMs: DEFAULT_APP_SETTINGS.watchIntervalMs,
+      overlayStatus: 'ready'
+    });
   });
 
   it('automatically falls back to quick_free with local OCR when no API key is configured yet', async () => {

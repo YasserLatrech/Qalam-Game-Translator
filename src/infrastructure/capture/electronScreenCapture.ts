@@ -41,6 +41,13 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface GrabbedCrop {
+  image: NativeImage;
+  width: number;
+  height: number;
+  bitmap: Buffer;
+}
+
 export class ElectronScreenCapture implements ScreenCapturePort {
   private beforeCaptureHook: (() => Promise<() => void>) | null = null;
   private desktopCapturerWorks = true;
@@ -211,7 +218,7 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     reqWidth: number,
     reqHeight: number,
     region: CaptureRegion | null
-  ): Promise<NativeImage | null> {
+  ): Promise<GrabbedCrop | null> {
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width: reqWidth, height: reqHeight },
@@ -251,20 +258,26 @@ export class ElectronScreenCapture implements ScreenCapturePort {
       return null;
     }
 
-    return cropped;
+    const cropSize = cropped.getSize();
+    return {
+      image: cropped,
+      width: cropSize.width,
+      height: cropSize.height,
+      bitmap: bmp
+    };
   }
 
   private async grabCroppedImage(
     region: CaptureRegion | null,
     lowResProbeOnly: boolean
-  ): Promise<NativeImage> {
+  ): Promise<GrabbedCrop> {
     const targetDisplay = this.resolveDisplay(region);
     const scale = targetDisplay.scaleFactor || 1;
     const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
     const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
 
-    // Lightweight 720p thumbnail (~7x less pixel volume than 1080p) preserves crisp thin 1-line subtitle detection
-    const reqWidth = lowResProbeOnly ? Math.min(720, physWidth) : physWidth;
+    // Compact 420p thumbnail (~16x fewer pixels than 1080p) suffices cleanly for 32x12 stability grids
+    const reqWidth = lowResProbeOnly ? Math.min(420, physWidth) : physWidth;
     const reqHeight = lowResProbeOnly
       ? Math.max(36, Math.round((physHeight * reqWidth) / physWidth))
       : physHeight;
@@ -311,7 +324,12 @@ export class ElectronScreenCapture implements ScreenCapturePort {
         const fallbackImg = nativeImage.createFromBuffer(pngBuf);
         const fbSize = fallbackImg.getSize();
         if (fbSize.width > 0 && fbSize.height > 0 && !fallbackImg.isEmpty()) {
-          return fallbackImg;
+          return {
+            image: fallbackImg,
+            width: fbSize.width,
+            height: fbSize.height,
+            bitmap: fallbackImg.toBitmap()
+          };
         }
       } catch {
         // Fall through to descriptive AppError below
@@ -326,34 +344,34 @@ export class ElectronScreenCapture implements ScreenCapturePort {
   }
 
   public async captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame> {
-    const cropped = await this.grabCroppedImage(region, true);
-    const size = cropped.getSize();
-    const bmp = cropped.toBitmap();
+    const { width, height, bitmap } = await this.grabCroppedImage(region, true);
     return {
-      width: size.width,
-      height: size.height,
-      rgbaBuffer: new Uint8Array(bmp.buffer, bmp.byteOffset, bmp.byteLength)
+      width,
+      height,
+      rgbaBuffer: new Uint8Array(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength)
     };
   }
 
-  public async captureFullFrame(region: CaptureRegion | null): Promise<CapturedFrame> {
+  public async captureFullFrame(
+    region: CaptureRegion | null,
+    options?: { includePng?: boolean }
+  ): Promise<CapturedFrame> {
     const restoreCloak = this.beforeCaptureHook ? await this.beforeCaptureHook() : null;
     try {
-      const cropped = await this.grabCroppedImage(region, false);
-      const rawSize = cropped.getSize();
-      const rawBmp = cropped.toBitmap();
+      const { image: cropped, width: rawWidth, height: rawHeight, bitmap: rawBmp } =
+        await this.grabCroppedImage(region, false);
 
       // Keep Vision/OCR crisp without bloated multi-megabyte payloads (~18-45 KB JPEG for instant Vision upload)
       let processedImg: NativeImage = cropped;
-      if (rawSize.height < 180 && rawSize.width < 880) {
-        const targetWidth = Math.min(1120, Math.round(rawSize.width * 1.4));
-        if (targetWidth > rawSize.width) {
+      if (rawHeight < 180 && rawWidth < 880) {
+        const targetWidth = Math.min(1120, Math.round(rawWidth * 1.4));
+        if (targetWidth > rawWidth) {
           processedImg = cropped.resize({
             width: targetWidth,
             quality: 'good'
           });
         }
-      } else if (rawSize.width > 1280) {
+      } else if (rawWidth > 1280) {
         processedImg = cropped.resize({
           width: 1280,
           quality: 'good'
@@ -361,20 +379,21 @@ export class ElectronScreenCapture implements ScreenCapturePort {
       }
 
       const visionJpegBase64 = processedImg.toJPEG(88).toString('base64');
-      const pngBuffer = processedImg.toPNG();
-      const pngBase64 = pngBuffer.toString('base64');
+      // Skip expensive synchronous PNG compression in pure AI Vision mode (saves ~15-35ms CPU & MBs per frame)
+      const pngBase64 =
+        options?.includePng === false ? '' : processedImg.toPNG().toString('base64');
 
       // Tiny ~6KB JPEG thumbnail for UI preview so IPC & renderer RAM stay near zero
-      const thumbWidth = Math.min(360, rawSize.width);
+      const thumbWidth = Math.min(360, rawWidth);
       const thumbImg =
-        rawSize.width > thumbWidth
+        rawWidth > thumbWidth
           ? cropped.resize({ width: thumbWidth, quality: 'good' })
           : cropped;
       const previewJpegB64 = thumbImg.toJPEG(58).toString('base64');
 
       return {
-        width: rawSize.width,
-        height: rawSize.height,
+        width: rawWidth,
+        height: rawHeight,
         rgbaBuffer: new Uint8Array(rawBmp.buffer, rawBmp.byteOffset, rawBmp.byteLength),
         pngBase64,
         visionJpegBase64,

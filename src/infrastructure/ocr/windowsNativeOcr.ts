@@ -36,6 +36,7 @@ export type PhysicalRegionResolver = (
 
 export class WindowsNativeOcr implements LocalOcrPort {
   private worker: ChildProcessWithoutNullStreams | null = null;
+  private rl: readline.Interface | null = null;
   private idleSleepTimer: NodeJS.Timeout | null = null;
   private physicalRegionResolver: PhysicalRegionResolver | null = null;
   private readonly pending = new Map<string, PendingWorkerRequest>();
@@ -47,8 +48,7 @@ export class WindowsNativeOcr implements LocalOcrPort {
   }
 
   /**
-   * Spawns the native PowerShell + WinRT OCR worker ahead of time so the very first
-   * region selection or hotkey press runs OCR in ~35ms with zero cold-start delay.
+   * Spawns the native PowerShell + WinRT OCR worker on demand with fast idle sleep.
    */
   public prewarm(): void {
     this.bumpIdleSleepTimer();
@@ -59,12 +59,12 @@ export class WindowsNativeOcr implements LocalOcrPort {
     if (this.idleSleepTimer) {
       clearTimeout(this.idleSleepTimer);
     }
-    // Keep resident OCR worker warm for 10 minutes of silence during cutscenes
+    // Automatically reclaim the PowerShell worker after 90s idle so RAM stays minimal
     this.idleSleepTimer = setTimeout(() => {
       if (this.pending.size === 0) {
         this.dispose();
       }
-    }, 600_000);
+    }, 90_000);
     this.idleSleepTimer.unref?.();
   }
 
@@ -83,6 +83,7 @@ export class WindowsNativeOcr implements LocalOcrPort {
     );
 
     const rl = readline.createInterface({ input: child.stdout });
+    this.rl = rl;
     rl.on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed.startsWith('{')) return;
@@ -237,6 +238,19 @@ export class WindowsNativeOcr implements LocalOcrPort {
       clearTimeout(this.idleSleepTimer);
       this.idleSleepTimer = null;
     }
+    if (this.rl) {
+      try {
+        this.rl.close();
+      } catch {
+        // ignore close errors
+      }
+      this.rl = null;
+    }
+    for (const [, req] of this.pending) {
+      clearTimeout(req.timer);
+      req.reject(new Error('Windows native worker disposed'));
+    }
+    this.pending.clear();
     if (this.worker && !this.worker.killed) {
       this.worker.kill();
       this.worker = null;

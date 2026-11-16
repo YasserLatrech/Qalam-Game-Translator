@@ -8,7 +8,7 @@ const WSS_BASE_URL =
 const SEC_MS_GEC_VERSION = '2-143.0.3650.96';
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
 const AUDIO_DELIM = Buffer.from('Path:audio\r\n', 'utf8');
-const IDLE_SOCKET_TTL_MS = 120_000;
+const IDLE_SOCKET_TTL_MS = 45_000;
 
 export interface SynthesizedSpeechResult {
   audioBase64: string;
@@ -216,7 +216,7 @@ export class ArabicNeuralTts {
   private readonly audioCache = new Map<string, SynthesizedSpeechResult>();
 
   private putCache(key: string, value: SynthesizedSpeechResult): void {
-    if (this.audioCache.size >= 14) {
+    if (this.audioCache.size >= 6) {
       const oldest = this.audioCache.keys().next().value;
       if (oldest !== undefined) {
         this.audioCache.delete(oldest);

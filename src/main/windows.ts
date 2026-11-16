@@ -41,7 +41,8 @@ export class WindowManager {
     preloadPath: string,
     iconPath: string | undefined,
     private readonly onOverlayBoundsChanged: (bounds: OverlayBounds) => void,
-    private readonly onDeckClosed: () => void
+    private readonly onDeckClosed: () => void,
+    private readonly onDeckBecameVisible?: () => void
   ) {
     this.preloadPath = preloadPath;
     this.iconPath = iconPath;
@@ -100,12 +101,14 @@ export class WindowManager {
     win.on('restore', () => {
       if (!win.isDestroyed()) {
         win.setOpacity(1);
+        this.onDeckBecameVisible?.();
       }
     });
 
     win.on('show', () => {
       if (!win.isDestroyed() && !this.deckHiddenForSelector) {
         win.setOpacity(1);
+        this.onDeckBecameVisible?.();
       }
     });
 
@@ -252,6 +255,10 @@ export class WindowManager {
   }
 
   public applyOverlaySettings(settings: AppSettings): void {
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.webContents.setBackgroundThrottling(!settings.voice.enabled);
+    }
+
     const win = this.overlayWindow;
     if (!win || win.isDestroyed()) return;
 
@@ -291,16 +298,15 @@ export class WindowManager {
   }
 
   /**
-   * Pre-warms a hidden DirectComposition Region Selector window at startup so pressing
-   * Alt+R or clicking "Select Region" opens in < 15ms with zero cold-start delay!
+   * Creates the transparent DirectComposition Region Selector window on demand
+   * (instead of keeping a 1080p hidden Chromium renderer resident in RAM while idle).
    */
-  public prewarmRegionSelectorWindow(): BrowserWindow {
+  private createRegionSelectorWindow(targetDisplay: Electron.Display): BrowserWindow {
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
       return this.selectorWindow;
     }
 
-    const primary = screen.getPrimaryDisplay();
-    const { x, y, width, height } = primary.bounds;
+    const { x, y, width, height } = targetDisplay.bounds;
     // 1px shy of 100% monitor height prevents Windows DWM from promoting the borderless
     // window into opaque DirectFlip fullscreen mode and preserves 100% per-pixel alpha!
     const selectorHeight = Math.max(200, height - 1);
@@ -342,12 +348,12 @@ export class WindowManager {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
     const query = new URLSearchParams({
-      displayId: String(primary.id),
+      displayId: String(targetDisplay.id),
       boundsX: String(x),
       boundsY: String(y),
       boundsWidth: String(width),
       boundsHeight: String(height),
-      scaleFactor: String(primary.scaleFactor || 1)
+      scaleFactor: String(targetDisplay.scaleFactor || 1)
     }).toString();
 
     win.webContents.on('did-finish-load', () => {
@@ -406,7 +412,7 @@ export class WindowManager {
         this.overlayWindow.hide();
       }
 
-      const win = this.prewarmRegionSelectorWindow();
+      const win = this.createRegionSelectorWindow(targetDisplay);
       win.setBounds({ x, y, width, height: selectorHeight });
       win.setAlwaysOnTop(true, 'screen-saver');
 
@@ -419,19 +425,21 @@ export class WindowManager {
         scaleFactor: targetDisplay.scaleFactor || 1
       };
 
+      let revealed = false;
       const reveal = () => {
-        if (!win.isDestroyed()) {
-          win.webContents.send('qalam:selector-init', metaPayload);
-          win.show();
-          win.focus();
-        }
+        if (revealed || win.isDestroyed()) return;
+        revealed = true;
+        win.webContents.send('qalam:selector-init', metaPayload);
+        win.show();
+        win.focus();
       };
 
       if (this.selectorReady) {
         reveal();
       } else {
+        win.webContents.once('did-finish-load', reveal);
         win.once('ready-to-show', reveal);
-        setTimeout(reveal, 120);
+        setTimeout(reveal, 280);
       }
 
       return win;
@@ -446,10 +454,12 @@ export class WindowManager {
     this.deckHiddenForSelector = false;
     this.overlayHiddenForSelector = false;
     this.selectorBackdropDataUrl = null;
+    this.selectorReady = false;
 
-    // Hide instead of destroying so subsequent Alt+R selections open in < 10ms!
+    // Destroy selector window immediately on close so its ~100MB Renderer & 1080p GPU surface return to Windows!
     if (this.selectorWindow && !this.selectorWindow.isDestroyed()) {
-      this.selectorWindow.hide();
+      this.selectorWindow.destroy();
+      this.selectorWindow = null;
     }
 
     if (
@@ -477,7 +487,13 @@ export class WindowManager {
   }
 
   public broadcast(channel: string, payload: unknown): void {
-    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+    // Skip heavy snapshot React re-renders while ControlDeck is minimized/hidden behind a game (TTS still uses sendToDeck)
+    if (
+      this.deckWindow &&
+      !this.deckWindow.isDestroyed() &&
+      (channel !== 'qalam:snapshot-updated' ||
+        (this.deckWindow.isVisible() && !this.deckWindow.isMinimized()))
+    ) {
       this.deckWindow.webContents.send(channel, payload);
     }
 

@@ -35,13 +35,15 @@ app.setAppUserModelId('com.qalam.gametranslator');
 // Force synchronous DXGI/GDI screen capture on Windows + disable unused Chromium background subsystems to save RAM
 app.commandLine.appendSwitch(
   'disable-features',
-  'AllowWgcScreenCapturer,AllowWgcWindowCapturer,AllowWgcDesktopCapturer,AllowWgcZeroHz,SpareRendererForSitePerProcess,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider'
+  'AllowWgcScreenCapturer,AllowWgcWindowCapturer,AllowWgcDesktopCapturer,AllowWgcZeroHz,SpareRendererForSitePerProcess,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AudioServiceOutOfProcess'
 );
 // Allow instant TTS playback in ControlDeck even when triggered via global hotkeys while minimized.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-// Keep V8 heap & disk cache compact while preserving separate DirectComposition swapchains for transparent HUD windows!
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=160');
+// Keep V8 heap, GPU shader cache & disk cache ultra-compact so PC gaming RAM/VRAM stay free!
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 app.commandLine.appendSwitch('disk-cache-size', '2097152');
+app.commandLine.appendSwitch('gpu-program-cache-size-kb', '2048');
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 // Ensure single desktop app instance: opening Qalam.exe a second time focuses the existing window.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -63,6 +65,7 @@ let lastSpokenArabicCanon = '';
 let lastSpokenVoiceId = '';
 let lastSpokenAt = 0;
 let lastSpokenUtteranceId = '';
+let lastTraySignature = '';
 
 function resetSpokenSpeechMemory(): void {
   lastSpokenArabicCanon = '';
@@ -210,27 +213,33 @@ function restartWatchLoop(): void {
   idleTicks = 0;
   if (!service) return;
 
-  const snap = service.getSnapshot();
-  if (!snap.isAutoWatching) return;
+  const initialWatch = service.getWatchLoopState();
+  if (!initialWatch.isAutoWatching) return;
 
   const scheduleNext = () => {
-    if (!service || !service.getSnapshot().isAutoWatching) {
+    if (!service) {
       watchTimer = null;
       return;
     }
-    const currSnap = service.getSnapshot();
-    const baseMs = Math.max(150, currSnap.settings.watchIntervalMs);
-    // Snappy 75ms settle probe while typewriter text is printing; gentle 280ms cap after idle pauses
+    const watch = service.getWatchLoopState();
+    if (!watch.isAutoWatching) {
+      watchTimer = null;
+      return;
+    }
+    const baseMs = Math.max(150, watch.watchIntervalMs);
+    // Snappy 80ms settle probe while printing; calm adaptive idle backoff (420ms -> 650ms) during quiet gameplay
     const delayMs =
-      currSnap.overlayState.status === 'stabilizing'
-        ? 75
-        : idleTicks >= 20
-          ? Math.max(baseMs, 280)
-          : baseMs;
+      watch.overlayStatus === 'stabilizing'
+        ? 80
+        : idleTicks >= 28
+          ? Math.max(baseMs, 650)
+          : idleTicks >= 12
+            ? Math.max(baseMs, 420)
+            : baseMs;
 
     watchTimer = setTimeout(async () => {
       const hadActivity = (await service?.pollAutoWatchTick()) ?? false;
-      idleTicks = hadActivity ? 0 : Math.min(25, idleTicks + 1);
+      idleTicks = hadActivity ? 0 : Math.min(35, idleTicks + 1);
       scheduleNext();
     }, delayMs);
   };
@@ -240,14 +249,20 @@ function restartWatchLoop(): void {
 
 function refreshTrayMenu(): void {
   if (!systemTray || !service) return;
-  const snap = service.getSnapshot();
-  const hk = snap.settings.hotkeys;
+  const watch = service.getWatchLoopState();
+  const settings = service.getSettings();
+  const hk = settings.hotkeys;
+  const signature = `${watch.isAutoWatching}|${settings.voice.enabled}|${hk.selectRegion}|${hk.translateOnce}|${hk.toggleAutoWatch}|${hk.toggleVoice}`;
+  if (signature === lastTraySignature) {
+    return;
+  }
+  lastTraySignature = signature;
 
   const menu = Menu.buildFromTemplate([
     {
       label: 'فتح نافذة قَلَم (Alt+D)',
       click: () => {
-        windowManager?.createControlDeckWindow(snap.settings.appearance.uiZoom);
+        windowManager?.createControlDeckWindow(settings.appearance.uiZoom);
       }
     },
     { type: 'separator' },
@@ -264,18 +279,18 @@ function refreshTrayMenu(): void {
       }
     },
     {
-      label: snap.isAutoWatching
+      label: watch.isAutoWatching
         ? `✓ المراقبة التلقائية شغّالة (${hk.toggleAutoWatch})`
         : `تشغيل المراقبة التلقائية (${hk.toggleAutoWatch})`,
       click: () => {
         if (!service) return;
-        const next = !service.getSnapshot().isAutoWatching;
+        const next = !service.getWatchLoopState().isAutoWatching;
         service.setAutoWatchingState(next);
         restartWatchLoop();
       }
     },
     {
-      label: snap.settings.voice.enabled
+      label: settings.voice.enabled
         ? `✓ القراءة الصوتية مفعّلة (${hk.toggleVoice})`
         : `تشغيل القراءة الصوتية (${hk.toggleVoice})`,
       click: () => {
@@ -431,6 +446,17 @@ function wireIpcHandlers(): void {
         }
         if (patch.watchIntervalMs !== undefined) {
           restartWatchLoop();
+        }
+        if (patch.activeProvider !== undefined || patch.credentials !== undefined) {
+          const openKeys = resolveRuntimeOpenKeys(updated);
+          if (
+            openKeys.openrouterKey ||
+            openKeys.openaiKey ||
+            openKeys.geminiKey ||
+            openKeys.groqKey
+          ) {
+            nativeOcr?.dispose();
+          }
         }
         return { success: true, data: updated };
       } catch (err) {
@@ -622,6 +648,11 @@ async function bootstrap(): Promise<void> {
     },
     () => {
       app.quit();
+    },
+    () => {
+      if (service) {
+        windowManager?.sendToDeck('qalam:snapshot-updated', service.getSnapshot());
+      }
     }
   );
 
@@ -656,15 +687,7 @@ async function bootstrap(): Promise<void> {
   windowManager.createOrUpdateOverlayWindow(currentSettings);
   setupSystemTray(iconPath);
   registerGlobalHotkeys(currentSettings);
-
-  // Pre-warm RegionSelector (<15ms open), WinRT OCR (~35ms read), and IPv4 Neural TTS (~480ms voice)
-  setTimeout(() => {
-    windowManager?.prewarmRegionSelectorWindow();
-    nativeOcr?.prewarm();
-    if (service?.getSettings().voice.enabled) {
-      ttsEngine?.prewarm();
-    }
-  }, 180);
+  // Zero idle prewarm bloat: RegionSelector, PowerShell OCR, and Edge TTS socket spin up lazily only when actually needed!
 }
 
 app.on('second-instance', () => {

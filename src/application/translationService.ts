@@ -226,6 +226,19 @@ export class TranslationService {
     return this.settings;
   }
 
+  /** Lightweight zero-clone watcher state used on every Auto-Watch timer tick. */
+  public getWatchLoopState(): {
+    isAutoWatching: boolean;
+    watchIntervalMs: number;
+    overlayStatus: OverlayTranslationState['status'];
+  } {
+    return {
+      isAutoWatching: this.isAutoWatching,
+      watchIntervalMs: this.settings.watchIntervalMs,
+      overlayStatus: this.overlayState.status
+    };
+  }
+
   public async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
     const resolvedPatch: Partial<AppSettings> = {
       ...patch,
@@ -508,7 +521,9 @@ export class TranslationService {
         };
         this.notify();
 
-        const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion);
+        const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion, {
+          includePng: false
+        });
         if (this.isStaleRun(reqGen)) {
           return null;
         }
@@ -532,7 +547,9 @@ export class TranslationService {
 
           let fallbackExtracted: ExtractedGameDialogue;
           try {
-            fallbackExtracted = await this.extractOcrFromPng(frame.pngBase64);
+            fallbackExtracted = await this.extractOcrFromPng(
+              frame.pngBase64 || frame.visionJpegBase64 || ''
+            );
           } catch {
             throw visionErr;
           }
@@ -1066,7 +1083,7 @@ export class TranslationService {
         finalized.choices
       );
     if (!isDuplicateTop) {
-      this.history = [finalized, ...this.history].slice(0, 20);
+      this.history = [finalized, ...this.history].slice(0, 15);
     }
 
     const effectiveSnap: DedupSourceSnapshot = sourceSnap ?? {

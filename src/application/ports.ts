@@ -28,7 +28,10 @@ export interface DirectRegionOcrResult extends StructuredOcrResult {
 
 export interface ScreenCapturePort {
   captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame>;
-  captureFullFrame(region: CaptureRegion | null): Promise<CapturedFrame>;
+  captureFullFrame(
+    region: CaptureRegion | null,
+    options?: { includePng?: boolean }
+  ): Promise<CapturedFrame>;
 }
 
 export interface LocalOcrPort {
