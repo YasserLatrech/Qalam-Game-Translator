@@ -276,8 +276,8 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     const physWidth = Math.max(64, Math.round(targetDisplay.bounds.width * scale));
     const physHeight = Math.max(64, Math.round(targetDisplay.bounds.height * scale));
 
-    // Compact 420p thumbnail (~16x fewer pixels than 1080p) suffices cleanly for 32x12 stability grids
-    const reqWidth = lowResProbeOnly ? Math.min(420, physWidth) : physWidth;
+    // Ultra-light 320px thumbnail (~36x fewer pixels than 1080p) eliminates DXGI frame stutter while keeping 32x12 grid sharp
+    const reqWidth = lowResProbeOnly ? Math.min(320, physWidth) : physWidth;
     const reqHeight = lowResProbeOnly
       ? Math.max(36, Math.round((physHeight * reqWidth) / physWidth))
       : physHeight;

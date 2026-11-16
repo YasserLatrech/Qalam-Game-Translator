@@ -41,6 +41,11 @@ export type SourceOcrLanguage = 'auto' | 'en-US' | 'fr-FR';
 
 export type ArabicVoiceId =
   | 'ar-JO-SanaNeural'
+  | 'gemini-aoede'
+  | 'gemini-kore'
+  | 'gemini-leda'
+  | 'groq-lulwa'
+  | 'groq-noura'
   | 'ar-BH-LailaNeural'
   | 'ar-LB-LaylaNeural'
   | 'ar-SA-ZariyahNeural'
@@ -213,7 +218,7 @@ export interface RuntimeSnapshot {
 export interface VoiceAudioPayload {
   id: string;
   audioBase64: string;
-  mimeType?: 'audio/webm' | 'audio/mpeg';
+  mimeType?: 'audio/webm' | 'audio/mpeg' | 'audio/wav';
   volume: number;
   append?: boolean;
 }

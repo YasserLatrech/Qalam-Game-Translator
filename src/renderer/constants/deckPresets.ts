@@ -50,15 +50,47 @@ export const ARABIC_VOICES: ReadonlyArray<{
 }> = [
   {
     id: 'ar-JO-SanaNeural',
-    label: 'سَناء HD — فصحى روائية دافئة (مُوصى به)'
+    label: 'سَناء HD — فصحى أنثوية طبيعية ودافئة (مجاني فوراً - مُوصى به)'
   },
   {
-    id: 'ar-BH-LailaNeural',
-    label: 'ليلى المخملية HD — نبرة هادئة فائقة النعومة'
+    id: 'gemini-aoede',
+    label: 'Gemini Aoede HD — صوت نسائي عربي طبيعي ومعبّر جداً (مفتاح Gemini)'
+  },
+  {
+    id: 'gemini-kore',
+    label: 'Gemini Kore HD — نبرة نسائية رصينة وواثقة (مفتاح Gemini)'
+  },
+  {
+    id: 'gemini-leda',
+    label: 'Gemini Leda HD — صوت نسائي شاب وحيوي (مفتاح Gemini)'
+  },
+  {
+    id: 'groq-lulwa',
+    label: 'Groq Orpheus لولوة — نبرة عربية نسائية واقعية جداً (مفتاح Groq)'
+  },
+  {
+    id: 'groq-noura',
+    label: 'Groq Orpheus نورة — أداء نسائي دافئ وسلس (مفتاح Groq)'
+  },
+  {
+    id: 'ar-EG-SalmaNeural',
+    label: 'سلمى HD — نبرة فصحى إذاعية ناعمة وواضحة'
+  },
+  {
+    id: 'ar-AE-FatimaNeural',
+    label: 'فاطمة HD — نبرة عربية صافية وهادئة'
   },
   {
     id: 'ar-LB-LaylaNeural',
     label: 'ليلى روائي HD — أداء تمثيلي عذب ودافئ (للقصص)'
+  },
+  {
+    id: 'ar-SA-ZariyahNeural',
+    label: 'زارية HD — صوت عربي فصيح ودافئ'
+  },
+  {
+    id: 'ar-BH-LailaNeural',
+    label: 'ليلى المخملية HD — نبرة هادئة فائقة النعومة'
   },
   {
     id: 'ar-MA-MounaNeural',
@@ -67,18 +99,6 @@ export const ARABIC_VOICES: ReadonlyArray<{
   {
     id: 'ar-DZ-AminaNeural',
     label: 'أمينة HD — صوت نسائي مغاربي طبيعي وسلس'
-  },
-  {
-    id: 'ar-SA-ZariyahNeural',
-    label: 'زارية HD — صوت عربي فصيح ودافئ'
-  },
-  {
-    id: 'ar-EG-SalmaNeural',
-    label: 'سلمى HD — نبرة سينمائية ناعمة وهادئة'
-  },
-  {
-    id: 'ar-AE-FatimaNeural',
-    label: 'فاطمة HD — نبرة عربية صافية وهادئة'
   },
   {
     id: 'ar-KW-NouraNeural',

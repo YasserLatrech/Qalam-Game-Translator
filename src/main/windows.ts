@@ -32,6 +32,7 @@ export class WindowManager {
   private selectorReady = false;
   private deckHiddenForSelector = false;
   private overlayHiddenForSelector = false;
+  private hasOverlayContent = false;
   private openingSelector = false;
   private selectorBackdropDataUrl: string | null = null;
   private readonly preloadPath: string;
@@ -254,6 +255,12 @@ export class WindowManager {
     return this.overlayWindow;
   }
 
+  public setOverlayHasContent(hasContent: boolean, settings: AppSettings): void {
+    if (this.hasOverlayContent === hasContent) return;
+    this.hasOverlayContent = hasContent;
+    this.applyOverlaySettings(settings);
+  }
+
   public applyOverlaySettings(settings: AppSettings): void {
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
       this.deckWindow.webContents.setBackgroundThrottling(!settings.voice.enabled);
@@ -281,14 +288,19 @@ export class WindowManager {
     win.setAlwaysOnTop(true, 'screen-saver');
 
     if (settings.overlayLocked) {
-      win.setIgnoreMouseEvents(true, { forward: true });
+      // Pure WS_EX_TRANSPARENT passthrough without pointer-forwarding hooks prevents game mouse stutter
+      win.setIgnoreMouseEvents(true);
       win.setFocusable(false);
     } else {
       win.setFocusable(true);
       win.setIgnoreMouseEvents(false);
     }
 
-    if (settings.overlayVisible) {
+    // Hide the transparent topmost overlay completely whenever locked & empty so Windows DWM keeps 100%
+    // native Hardware Independent Flip / MPO / VRR active for games with zero FPS drop!
+    const shouldShow =
+      settings.overlayVisible && (!settings.overlayLocked || this.hasOverlayContent);
+    if (shouldShow) {
       if (!win.isVisible()) {
         win.showInactive();
       }

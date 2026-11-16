@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import readline from 'node:readline';
 import {
   AppError,
@@ -81,6 +82,13 @@ export class WindowsNativeOcr implements LocalOcrPort {
         windowsHide: true
       }
     );
+    try {
+      if (child.pid) {
+        os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      }
+    } catch {
+      // Ignore if OS priority adjustment is restricted
+    }
 
     const rl = readline.createInterface({ input: child.stdout });
     this.rl = rl;

@@ -50,6 +50,11 @@ export const SourceOcrLanguageSchema = z.enum(['auto', 'en-US', 'fr-FR']);
 
 export const ArabicVoiceIdSchema = z.enum([
   'ar-JO-SanaNeural',
+  'gemini-aoede',
+  'gemini-kore',
+  'gemini-leda',
+  'groq-lulwa',
+  'groq-noura',
   'ar-BH-LailaNeural',
   'ar-LB-LaylaNeural',
   'ar-SA-ZariyahNeural',
@@ -116,7 +121,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   arabicStyle: 'cinematic_fusha',
   gameGenre: 'rpg_fantasy',
   sourceLanguage: 'auto',
-  watchIntervalMs: 180,
+  watchIntervalMs: 340,
   captureRegion: null,
   overlayBounds: null,
   overlayVisible: true,

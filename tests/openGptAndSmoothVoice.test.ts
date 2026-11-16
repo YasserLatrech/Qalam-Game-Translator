@@ -8,6 +8,7 @@ import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
 import {
+  ArabicNeuralTts,
   prepareArabicSpeechText,
   splitArabicIntoSmoothClauses
 } from '../src/infrastructure/tts/arabicNeuralTts';
@@ -578,5 +579,82 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     );
     expect(flagshipRes.arabic).toBe('ابقَ قريباً من الفانوس.');
     expect(flagshipRefiner).not.toHaveBeenCalled();
+  });
+
+  it('upgrades aggressive 180ms polling to 340ms and synthesizes expressive female Arabic voices via Gemini 3.8 TTS & Groq Orpheus', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qalam-180-upgrade-'));
+    try {
+      await fs.writeFile(
+        path.join(tempDir, 'qalam-settings.json'),
+        JSON.stringify({ ...DEFAULT_APP_SETTINGS, watchIntervalMs: 180 }),
+        'utf-8'
+      );
+      const store = new JsonConfigStore(tempDir);
+      const loaded = await store.load();
+      expect(loaded.watchIntervalMs).toBe(340);
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+
+    const calls: string[] = [];
+    const fakePcm = Buffer.from([1, 0, 2, 0, 3, 0, 4, 0]);
+    const ttsFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      calls.push(urlStr);
+
+      if (urlStr.includes('generativelanguage.googleapis.com')) {
+        expect(urlStr).toContain('gemini-3.8-flash-tts');
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        expect(JSON.stringify(body)).toContain('Aoede');
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'audio/L16;codec=pcm;rate=24000',
+                        data: fakePcm.toString('base64')
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      expect(body.model).toBe('canopylabs/orpheus-arabic-saudi');
+      expect(body.voice).toBe('lulwa');
+      const riffHeader = Buffer.alloc(16);
+      riffHeader.write('RIFF', 0, 'ascii');
+      riffHeader.write('WAVE', 8, 'ascii');
+      return new Response(riffHeader, { status: 200 });
+    });
+
+    const tts = new ArabicNeuralTts({ fetchImpl: ttsFetch as unknown as typeof fetch });
+    const gemAudio = await tts.synthesizeSmoothAudio(
+      'أبقِ سلاحك مشهوراً.',
+      { ...DEFAULT_APP_SETTINGS.voice, voiceId: 'gemini-aoede' },
+      { geminiKey: 'test-gemini-key' }
+    );
+    expect(gemAudio?.mimeType).toBe('audio/wav');
+    const gemWav = Buffer.from(gemAudio!.audioBase64, 'base64');
+    expect(gemWav.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(gemWav.subarray(8, 12).toString('ascii')).toBe('WAVE');
+    expect(gemWav.length).toBe(44 + fakePcm.length);
+
+    const groqAudio = await tts.synthesizeSmoothAudio(
+      'هذا الضباب خطير.',
+      { ...DEFAULT_APP_SETTINGS.voice, voiceId: 'groq-lulwa' },
+      { groqKey: 'test-groq-key' }
+    );
+    expect(groqAudio?.mimeType).toBe('audio/wav');
+    expect(calls.some((c) => c.includes('api.groq.com/openai/v1/audio/speech'))).toBe(true);
+    tts.dispose();
   });
 });

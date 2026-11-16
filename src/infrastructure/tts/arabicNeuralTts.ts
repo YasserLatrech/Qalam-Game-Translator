@@ -12,7 +12,42 @@ const IDLE_SOCKET_TTL_MS = 45_000;
 
 export interface SynthesizedSpeechResult {
   audioBase64: string;
-  mimeType: 'audio/webm' | 'audio/mpeg';
+  mimeType: 'audio/webm' | 'audio/mpeg' | 'audio/wav';
+}
+
+export interface TtsKeyBundle {
+  openaiKey?: string;
+  geminiKey?: string;
+  groqKey?: string;
+}
+
+function ensurePlayableWavBuffer(audioBuf: Buffer, mimeHint = ''): Buffer {
+  if (
+    audioBuf.length >= 12 &&
+    audioBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    audioBuf.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return audioBuf;
+  }
+
+  // Wrap raw PCM L16 chunks with a standard 44-byte RIFF/WAVE header if upstream sent headerless PCM
+  const rateMatch = mimeHint.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Number.parseInt(rateMatch[1], 10) || 24000 : 24000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + audioBuf.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28); // byte rate (16-bit mono)
+  header.writeUInt16LE(2, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(audioBuf.length, 40);
+  return Buffer.concat([header, audioBuf]);
 }
 
 interface PendingTurn {
@@ -214,6 +249,11 @@ export class ArabicNeuralTts {
   private idleCloseTimer: NodeJS.Timeout | null = null;
   private readonly pendingTurns = new Map<string, PendingTurn>();
   private readonly audioCache = new Map<string, SynthesizedSpeechResult>();
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: { fetchImpl?: typeof fetch } = {}) {
+    this.fetchFn = options.fetchImpl ?? fetch;
+  }
 
   private putCache(key: string, value: SynthesizedSpeechResult): void {
     if (this.audioCache.size >= 6) {
@@ -522,6 +562,86 @@ export class ArabicNeuralTts {
     return Buffer.from(await response.arrayBuffer());
   }
 
+  private async synthesizeGeminiTtsWav(
+    text: string,
+    voiceName: 'Aoede' | 'Kore' | 'Leda',
+    geminiApiKey: string
+  ): Promise<Buffer | null> {
+    for (const model of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          geminiApiKey
+        )}`;
+        const response = await this.fetchFn(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text }] }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName }
+                }
+              }
+            }
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) continue;
+
+        const data = (await response.json()) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                inlineData?: { data?: string; mimeType?: string };
+              }>;
+            };
+          }>;
+        };
+        const inline = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)
+          ?.inlineData;
+        if (!inline?.data) continue;
+
+        const rawBuf = Buffer.from(inline.data, 'base64');
+        if (rawBuf.length > 0) {
+          return ensurePlayableWavBuffer(rawBuf, inline.mimeType ?? '');
+        }
+      } catch {
+        // Try next Gemini TTS tier or fall back cleanly to Sana HD
+      }
+    }
+    return null;
+  }
+
+  private async synthesizeGroqOrpheusWav(
+    text: string,
+    voice: 'lulwa' | 'noura',
+    groqApiKey: string
+  ): Promise<Buffer | null> {
+    try {
+      const response = await this.fetchFn('https://api.groq.com/openai/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqApiKey}`
+        },
+        body: JSON.stringify({
+          model: 'canopylabs/orpheus-arabic-saudi',
+          voice,
+          input: text,
+          response_format: 'wav'
+        }),
+        signal: AbortSignal.timeout(7000)
+      });
+      if (!response.ok) return null;
+      const buf = Buffer.from(await response.arrayBuffer());
+      return buf.length > 0 ? ensurePlayableWavBuffer(buf, 'audio/wav') : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async synthesizeGoogleFallbackMp3(text: string): Promise<Buffer> {
     const chunks = text
       .match(/.{1,180}(?:\s|[،.!؟]|$)/g)
@@ -545,33 +665,78 @@ export class ArabicNeuralTts {
   public async synthesizeSmoothAudio(
     rawSpeechText: string,
     voiceSettings: VoiceSettings,
-    openAiApiKey = ''
+    keysOrOpenAiKey: string | TtsKeyBundle = ''
   ): Promise<SynthesizedSpeechResult | null> {
     const cleaned = rawSpeechText.trim();
     if (!cleaned) return null;
 
+    const keys: TtsKeyBundle =
+      typeof keysOrOpenAiKey === 'string'
+        ? { openaiKey: keysOrOpenAiKey }
+        : keysOrOpenAiKey;
+
+    const openAiKey = keys.openaiKey?.trim() ?? '';
+    const geminiKey = keys.geminiKey?.trim() ?? '';
+    const groqKey = keys.groqKey?.trim() ?? '';
+
     const voiceId: ArabicVoiceId = voiceSettings.voiceId;
     const isOpenAiVoice = voiceId === 'openai-coral' || voiceId === 'openai-nova';
-    const hasOpenAiKey = Boolean(openAiApiKey.trim());
-    const cacheKey = `${voiceId}|${hasOpenAiKey ? 'oa' : 'ed'}|${voiceSettings.rate.toFixed(
-      2
-    )}|${cleaned}`;
+    const isGeminiVoice =
+      voiceId === 'gemini-aoede' || voiceId === 'gemini-kore' || voiceId === 'gemini-leda';
+    const isGroqVoice = voiceId === 'groq-lulwa' || voiceId === 'groq-noura';
+
+    const cacheTag = isOpenAiVoice && openAiKey
+      ? 'oa'
+      : isGeminiVoice && geminiKey
+        ? 'gm'
+        : isGroqVoice && groqKey
+          ? 'gq'
+          : 'ed';
+    const cacheKey = `${voiceId}|${cacheTag}|${voiceSettings.rate.toFixed(2)}|${cleaned}`;
 
     const cached = this.audioCache.get(cacheKey);
     if (cached) {
       return cached;
     }
 
-    // Optional OpenAI GPT-4o-mini-tts HD voices when an OpenAI key is present,
-    // gracefully falling back to Next-Gen Vivienne Multilingual HD Opus otherwise.
-    if (isOpenAiVoice && hasOpenAiKey) {
+    // 1. Expressive Gemini 3.8 Female Studio Voices (`Aoede` / `Kore` / `Leda`) when Gemini key exists
+    if (isGeminiVoice && geminiKey) {
+      const gemVoiceName =
+        voiceId === 'gemini-aoede' ? 'Aoede' : voiceId === 'gemini-kore' ? 'Kore' : 'Leda';
+      const wavBuf = await this.synthesizeGeminiTtsWav(cleaned, gemVoiceName, geminiKey);
+      if (wavBuf) {
+        const result: SynthesizedSpeechResult = {
+          audioBase64: wavBuf.toString('base64'),
+          mimeType: 'audio/wav'
+        };
+        this.putCache(cacheKey, result);
+        return result;
+      }
+    }
+
+    // 2. Groq Orpheus Expressive Arabic Female Voices (`lulwa` / `noura`) when Groq key exists
+    if (isGroqVoice && groqKey) {
+      const gqVoiceName = voiceId === 'groq-lulwa' ? 'lulwa' : 'noura';
+      const wavBuf = await this.synthesizeGroqOrpheusWav(cleaned, gqVoiceName, groqKey);
+      if (wavBuf) {
+        const result: SynthesizedSpeechResult = {
+          audioBase64: wavBuf.toString('base64'),
+          mimeType: 'audio/wav'
+        };
+        this.putCache(cacheKey, result);
+        return result;
+      }
+    }
+
+    // 3. Optional OpenAI GPT-4o-mini-tts HD voices when an OpenAI key is present
+    if (isOpenAiVoice && openAiKey) {
       try {
         const oaVoice = voiceId === 'openai-coral' ? 'coral' : 'nova';
         const mp3Buf = await this.synthesizeOpenAiHdMp3(
           cleaned,
           oaVoice,
           voiceSettings.rate,
-          openAiApiKey.trim()
+          openAiKey
         );
         if (mp3Buf.length > 0) {
           const result: SynthesizedSpeechResult = {
@@ -582,11 +747,13 @@ export class ArabicNeuralTts {
           return result;
         }
       } catch {
-        // Fall through seamlessly to Vivienne Multilingual HD Opus
+        // Fall through cleanly to Sana HD
       }
     }
 
-    const edgeVoiceName = isOpenAiVoice ? 'ar-JO-SanaNeural' : voiceId;
+    // 4. Keyless Neural Fallback: native Arabic Sana HD (`ar-JO-SanaNeural`) when an API voice key is absent/limited
+    const edgeVoiceName =
+      isOpenAiVoice || isGeminiVoice || isGroqVoice ? 'ar-JO-SanaNeural' : voiceId;
 
     try {
       const mp3Buf = await this.synthesizeEdgeOpusWithRetry(

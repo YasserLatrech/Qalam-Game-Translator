@@ -41,6 +41,9 @@ export class JsonConfigStore implements ConfigStorePort {
         }
         if (data.watchIntervalMs === 450) {
           data.watchIntervalMs = 260;
+        } else if (data.watchIntervalMs < 240) {
+          // Upgrade aggressive 180ms defaults to 340ms so games experience zero FPS/DXGI stutter
+          data.watchIntervalMs = 340;
         }
         if (data.credentials.openrouterModel === 'openai/gpt-5.4-mini') {
           data.credentials.openrouterModel = 'google/gemini-2.5-flash';

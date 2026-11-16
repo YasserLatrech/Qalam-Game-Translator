@@ -1,5 +1,6 @@
 import { app, globalShortcut, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AppError } from '../application/ports';
 import { TranslationService } from '../application/translationService';
@@ -44,6 +45,13 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 app.commandLine.appendSwitch('disk-cache-size', '2097152');
 app.commandLine.appendSwitch('gpu-program-cache-size-kb', '2048');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+
+// Yield CPU scheduling to foreground games & OS UI so background watching never causes game FPS micro-stutter
+try {
+  os.setPriority(process.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+} catch {
+  // Ignore if OS policy forbids process priority adjustment
+}
 
 // Ensure single desktop app instance: opening Qalam.exe a second time focuses the existing window.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -142,18 +150,18 @@ async function speakArabicLine(
   if (clauses.length === 0) return false;
 
   const seq = ++speechSeq;
-  const openAiKey = resolveRuntimeOpenKeys(settings).openaiKey;
+  const ttsKeys = resolveRuntimeOpenKeys(settings);
 
-  // Launch Clause 1 and Clause 2 concurrently over the multiplexed Edge WebSocket so Clause 2
+  // Launch Clause 1 and Clause 2 concurrently over the multiplexed TTS session so Clause 2
   // buffers immediately behind Clause 1 without any inter-clause gap.
   const firstPromise = ttsEngine.synthesizeSmoothAudio(
     clauses[0],
     settings.voice,
-    openAiKey
+    ttsKeys
   );
   const secondPromise =
     clauses.length > 1
-      ? ttsEngine.synthesizeSmoothAudio(clauses[1], settings.voice, openAiKey).catch(() => null)
+      ? ttsEngine.synthesizeSmoothAudio(clauses[1], settings.voice, ttsKeys).catch(() => null)
       : null;
 
   const firstSynthesized = await firstPromise;
@@ -226,15 +234,15 @@ function restartWatchLoop(): void {
       watchTimer = null;
       return;
     }
-    const baseMs = Math.max(150, watch.watchIntervalMs);
-    // Snappy 80ms settle probe while printing; calm adaptive idle backoff (420ms -> 650ms) during quiet gameplay
+    const baseMs = Math.max(200, watch.watchIntervalMs);
+    // Brief 95ms probe while printing; calm adaptive idle backoff (560ms -> 850ms) keeps game GPU/DWM silky smooth
     const delayMs =
       watch.overlayStatus === 'stabilizing'
-        ? 80
-        : idleTicks >= 28
-          ? Math.max(baseMs, 650)
-          : idleTicks >= 12
-            ? Math.max(baseMs, 420)
+        ? 95
+        : idleTicks >= 22
+          ? Math.max(baseMs, 850)
+          : idleTicks >= 10
+            ? Math.max(baseMs, 560)
             : baseMs;
 
     watchTimer = setTimeout(async () => {
@@ -657,9 +665,16 @@ async function bootstrap(): Promise<void> {
   );
 
   service.subscribe((snapshot) => {
+    const st = snapshot.overlayState;
+    const hasVisibleOverlay = Boolean(
+      st.status === 'error' ||
+        (st.current &&
+          (st.current.arabicRaw.trim().length > 0 || st.current.choices.length > 0))
+    );
+    windowManager?.setOverlayHasContent(hasVisibleOverlay, snapshot.settings);
     windowManager?.broadcast('qalam:snapshot-updated', snapshot);
     refreshTrayMenu();
-    if (snapshot.overlayState.status === 'translating' && snapshot.settings.voice.enabled) {
+    if (st.status === 'translating' && snapshot.settings.voice.enabled) {
       ttsEngine?.prewarm();
     }
   });
