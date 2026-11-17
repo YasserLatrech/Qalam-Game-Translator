@@ -38,6 +38,7 @@ export const NON_NAME_CAPITALIZED_WORDS = new Set([
   'death', 'life', 'truth', 'void', 'abyss', 'dawn', 'dusk', 'light', 'darkness', 'shadow',
   'chaos', 'honor', 'justice', 'mercy', 'peace', 'war', 'freedom', 'wisdom', 'courage',
   'pain', 'sorrow', 'joy', 'fear', 'hope', 'dream', 'dreams', 'soul', 'spirit', 'elder', 'high',
+  'lead', 'researcher', 'space',
   'system', 'narrator', 'unknown', 'guard', 'soldier', 'merchant', 'stranger', 'villager', 'voice'
 ]);
 
@@ -120,6 +121,7 @@ export const EXACT_PHONETIC_OVERRIDES: Record<string, string> = {
   // Star Rail & story-mode proper names
   'march 7th': 'مارتش سيفنث', march: 'مارتش', 'astral express': 'الأسترال إكسبرس',
   trailblazer: 'الرائد', stellaron: 'ستيلارون', kafka: 'كافكا', himeko: 'هيميكو',
+  asta: 'أستا', herta: 'هيرتا', arlan: 'أرلان', stelle: 'ستيلي', caelus: 'كايلوس',
   welt: 'ويلت', 'dan heng': 'دان هنغ', dan: 'دان', heng: 'هنغ', 'pom-pom': 'بوم بوم',
   firefly: 'فايرفلاي', acheron: 'أكيرون', robin: 'روبن', sunday: 'سانداي',
   aventurine: 'أفينتورين', 'black swan': 'بلاك سوان', bronya: 'برونيا', seele: 'سيلي',
@@ -205,5 +207,6 @@ export const ARABIC_MT_POLISH_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
   [/(?<![\u0600-\u06FF])دلوقتي(?=[.!؟،,\s]|$)/g, 'الآن'],
   [/(?<![\u0600-\u06FF])مفيش(?=\s|$)/g, 'لا يوجد'],
   [/(?<![\u0600-\u06FF])(?:عايز|عاوز)(?=\s|$)/g, 'أريد'],
+  [/جيش المضاد للمواد|فيلق المضاد للمواد/g, 'فيلق المادة المضادة'],
   [/لا داعي للذعر من\s+(الرائد|مارتش(?:\s+سيفنث)?|تريل بليزر|دان هنغ|هيميكو|ويلت)/g, 'لا تذعر يا $1']
 ];
