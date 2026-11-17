@@ -1,21 +1,10 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
-import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AppSettings } from '../../shared/types';
+import { callGeminiGenerateContent } from './geminiClient';
 import { resolveRuntimeOpenKeys } from './openKeysResolver';
 
-interface GeminiCandidateResponse {
-  candidates?: Array<{
-    content?: {
-      parts?: Array<{ text?: string }>;
-    };
-  }>;
-  error?: {
-    message?: string;
-    code?: number;
-  };
-}
-
+/** Direct Google Gemini Vision & Text translator adapter. */
 export class GeminiProvider implements AiTranslatorPort {
   public readonly id = 'gemini' as const;
 
@@ -33,36 +22,17 @@ export class GeminiProvider implements AiTranslatorPort {
     settings: AppSettings,
     mimeType: 'image/jpeg' | 'image/png' = 'image/png'
   ): Promise<AiStructuredPayload> {
-    const apiKey = resolveRuntimeOpenKeys(settings).geminiKey;
-    const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
-
-    const body = {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }]
-      },
-      contents: [
+    return this.execute(
+      settings,
+      systemPrompt,
+      [
+        { inlineData: { mimeType, data: imageBase64 } },
         {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: imageBase64
-              }
-            },
-            {
-              text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
-            }
-          ]
+          text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
         }
       ],
-      generationConfig: {
-        temperature: 0.15,
-        responseMimeType: 'application/json'
-      }
-    };
-
-    return this.executeRequest(apiKey, model, body);
+      0.15
+    );
   }
 
   public async translateFromText(
@@ -70,60 +40,32 @@ export class GeminiProvider implements AiTranslatorPort {
     systemPrompt: string,
     settings: AppSettings
   ): Promise<AiStructuredPayload> {
-    const apiKey = resolveRuntimeOpenKeys(settings).geminiKey;
-    const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
-
-    const body = {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }]
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userPrompt }]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.25,
-        responseMimeType: 'application/json'
-      }
-    };
-
-    return this.executeRequest(apiKey, model, body);
+    return this.execute(settings, systemPrompt, [{ text: userPrompt }], 0.25);
   }
 
-  private async executeRequest(
-    apiKey: string,
-    model: string,
-    body: Record<string, unknown>
+  private async execute(
+    settings: AppSettings,
+    systemPrompt: string,
+    parts: Array<Record<string, unknown>>,
+    temperature: number
   ): Promise<AiStructuredPayload> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(18000)
+    const res = await callGeminiGenerateContent({
+      apiKey: resolveRuntimeOpenKeys(settings).geminiKey,
+      model: settings.credentials.geminiModel,
+      systemPrompt,
+      parts,
+      temperature,
+      timeoutMs: 18_000
     });
 
-    const data = (await response.json()) as GeminiCandidateResponse;
-
-    if (!response.ok) {
-      throw new AppError(
-        data.error?.message ?? `Gemini HTTP ${response.status}`,
-        'GEMINI_API_ERROR',
-        `خطأ من Gemini (${response.status}): تحقق من صلاحية مفتاح API واسم الموديل`
-      );
+    if (res.payload) {
+      return res.payload;
     }
 
-    const text =
-      data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text ?? '')
-        .join('\n')
-        .trim() ?? '';
-
-    return parseAiStructuredResponse(text);
+    throw new AppError(
+      res.errorMessage ?? `Gemini HTTP ${res.status}`,
+      'GEMINI_API_ERROR',
+      `خطأ من Gemini (${res.status}): تحقق من صلاحية مفتاح API واسم الموديل`
+    );
   }
 }
