@@ -158,5 +158,24 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
       const ext = extractCleanGameDialogue(line, 'en-US', false);
       expect(ext.bodyText).toBe(line);
     }
+
+    // Capitalized literary abstractions and speaker role badges must never get mangled as personal names
+    expect(
+      extractProperNamesFromDialogue(
+        'The High Elder spoke of Time, Memory, Destiny, and Destruction before Dawn.'
+      )
+    ).toEqual([]);
+    expect(transliterateLatinNameToArabic('Soldier')).toBe('الجندي');
+    expect(transliterateLatinNameToArabic('Guard')).toBe('الحارس');
+    expect(transliterateLatinNameToArabic('Narrator')).toBe('الراوي');
+    expect(transliterateLatinNameToArabic('Mysterious Voice')).toBe('صوت غامض');
+
+    // "for good" must only become "forever" after leaving/ending verbs, never in "for good and justice"
+    expect(rewriteEnglishGameIdiomsForTranslation('We fight for good and justice!')).toBe(
+      'We fight for good and justice!'
+    );
+    expect(rewriteEnglishGameIdiomsForTranslation('She left the city for good.')).toBe(
+      'She left the city forever.'
+    );
   });
 });

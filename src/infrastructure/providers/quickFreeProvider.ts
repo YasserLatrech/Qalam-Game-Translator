@@ -1,5 +1,9 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
 import {
+  EXACT_PHONETIC_OVERRIDES,
+  SPEAKER_ROLE_ARABIC
+} from '../../domain/dictionaries/gameLexicon';
+import {
   extractProperNamesFromDialogue,
   hasExactPhoneticOverride,
   polishArabicGameTranslation,
@@ -32,15 +36,43 @@ const FEMALE_CARRIERS: NameCarrierPair[] = [
 const NON_PERSON_NOUN_SUFFIX_RX =
   /\b(?:Prison|Station|Express|Chamber|Palace|City|Order|Legion|Council|Guild|Division|Academy|Hall|Ruins|Temple|Forest|Gate|Core|Ship|Tower|Harbor|Citadel|Sanctuary|Empire|Republic|Company)\b$/i;
 
+// Only substitute carrier names for verified/ambiguous character names so MT never
+// corrupts ordinary capitalized literary nouns (Destiny, Time, Memory, Destruction) into people!
+const AMBIGUOUS_PERSON_OVERRIDES = new Set([
+  'soap', 'ghost', 'dutch', 'grace', 'faith', 'hope', 'rose', 'will',
+  'bill', 'mark', 'ash', 'march', 'march 7th', 'black swan', 'sunday',
+  'robin', 'firefly', 'blade', 'sparkle'
+]);
+
 function isLikelyPlaceOrObjectName(properName: string, fullText: string): boolean {
   if (NON_PERSON_NOUN_SUFFIX_RX.test(properName)) {
     return true;
   }
+  const lower = properName.trim().toLowerCase();
+  if (lower === 'march' && new RegExp(`\\b(?:in|on|during|before|after|since|until)\\s+March\\b`, 'i').test(fullText)) {
+    return true;
+  }
   const precededByArticle = new RegExp(
-    `\\b(?:the|a|an|this|that|enter|inside|within|toward|towards|into)\\s+${escapeRegExp(properName)}\\b`,
+    `\\b(?:the|a|an|this|that|enter|inside|within|toward|towards|into|of)\\s+${escapeRegExp(properName)}\\b`,
     'i'
   );
   return precededByArticle.test(fullText);
+}
+
+function shouldSubstituteWithCarrier(
+  properName: string,
+  knownNames: ReadonlySet<string>,
+  glossary: GlossaryEntry[]
+): boolean {
+  const lower = properName.trim().toLowerCase();
+  if (SPEAKER_ROLE_ARABIC[lower]) return false;
+  if (glossary.some((g) => g.source.trim().toLowerCase() === lower)) return true;
+  if (AMBIGUOUS_PERSON_OVERRIDES.has(lower)) return true;
+  if (EXACT_PHONETIC_OVERRIDES[lower]) return true;
+  for (const k of knownNames) {
+    if (k.toLowerCase() === lower) return true;
+  }
+  return false;
 }
 
 const KNOWN_FEMALE_NAMES = new Set([
@@ -127,6 +159,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
   private rememberCharacterName(rawName: string): void {
     const cleaned = rawName.trim();
     if (cleaned.length < 2 || cleaned.length > 28) return;
+    if (SPEAKER_ROLE_ARABIC[cleaned.toLowerCase()]) return;
     if (this.knownCharacterNames.size >= 80) {
       const oldest = this.knownCharacterNames.values().next().value;
       if (oldest !== undefined) this.knownCharacterNames.delete(oldest);
@@ -189,6 +222,9 @@ export class QuickFreeProvider implements AiTranslatorPort {
     const cached = this.properNameCache.get(cacheKey);
     if (cached) return cached;
 
+    if (SPEAKER_ROLE_ARABIC[cacheKey]) {
+      return SPEAKER_ROLE_ARABIC[cacheKey];
+    }
     if (hasExactPhoneticOverride(cleaned)) {
       const exact = transliterateLatinNameToArabic(cleaned);
       this.properNameCache.set(cacheKey, exact);
@@ -281,8 +317,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
     let femaleIdx = 0;
 
     for (const properName of detectedNames) {
-      // Never replace places, organizations, or definite-article nouns with human carrier names
-      if (isLikelyPlaceOrObjectName(properName, masked)) {
+      // Never replace literary nouns, places, or unverified non-character tokens with fake person names
+      if (
+        isLikelyPlaceOrObjectName(properName, masked) ||
+        !shouldSubstituteWithCarrier(properName, this.knownCharacterNames, settings.glossary)
+      ) {
         continue;
       }
 

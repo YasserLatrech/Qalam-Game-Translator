@@ -31,8 +31,46 @@ export const NON_NAME_CAPITALIZED_WORDS = new Set([
   "it's", "that's", "there's", "here's", "what's", "let's", "he's", "she's",
   'legion', 'antimatter', 'astral', 'express', 'trailblazer', 'order', 'council', 'empire',
   'republic', 'alliance', 'federation', 'kingdom', 'company', 'academy', 'station', 'aeon',
-  'aeons', 'society', 'guild', 'division', 'corp'
+  'aeons', 'society', 'guild', 'division', 'corp',
+  // Capitalized literary/philosophical/RPG nouns that must stay translated by meaning, never phoneticized as people
+  'destiny', 'fate', 'fortune', 'time', 'memory', 'memories', 'destruction', 'preservation',
+  'abundance', 'harmony', 'nihility', 'elation', 'hunt', 'erudition', 'finality', 'remembrance',
+  'death', 'life', 'truth', 'void', 'abyss', 'dawn', 'dusk', 'light', 'darkness', 'shadow',
+  'chaos', 'honor', 'justice', 'mercy', 'peace', 'war', 'freedom', 'wisdom', 'courage',
+  'pain', 'sorrow', 'joy', 'fear', 'hope', 'dream', 'dreams', 'soul', 'spirit', 'elder', 'high',
+  'system', 'narrator', 'unknown', 'guard', 'soldier', 'merchant', 'stranger', 'villager', 'voice'
 ]);
+
+export const SPEAKER_ROLE_ARABIC: Record<string, string> = {
+  narrator: 'الراوي',
+  system: 'النظام',
+  unknown: 'مجهول',
+  stranger: 'الغريب',
+  voice: 'صوت',
+  'mysterious voice': 'صوت غامض',
+  'mystery voice': 'صوت غامض',
+  guard: 'الحارس',
+  soldier: 'الجندي',
+  knight: 'الفارس',
+  merchant: 'التاجر',
+  shopkeeper: 'البائع',
+  innkeeper: 'صاحب النُزُل',
+  villager: 'القروي',
+  elder: 'الشيخ',
+  'old man': 'الرجل العجوز',
+  'old woman': 'المرأة العجوز',
+  child: 'الطفل',
+  boy: 'الفتى',
+  girl: 'الفتاة',
+  crowd: 'الحشد',
+  announcer: 'المُذيع',
+  messenger: 'الرسول',
+  spy: 'الجاسوس',
+  priest: 'الكاهن',
+  trailblazer: 'الرائد',
+  protagonist: 'البطل',
+  hero: 'البطل'
+};
 
 export const SENTENCE_STARTER_NON_NAMES = new Set([
   ...NON_NAME_CAPITALIZED_WORDS,
@@ -110,7 +148,7 @@ export const ENGLISH_GAME_IDIOM_REWRITES: ReadonlyArray<[RegExp, string]> = [
   [/\bone last score\b/gi, 'one final heist'],
   [/\bmake no mistake\b/gi, 'be certain'],
   [/\bgone for good\b/gi, 'gone forever'],
-  [/\bfor good\b/gi, 'forever'],
+  [/\b((?:left|leave|leaving|quit|quitting|stopped|vanished|disappeared|closed|ended)(?:\s+[^.!?,;]{1,22})?)\s+for good(?=[.!?;,]|\s*$)/gi, '$1 forever'],
   [/\bseriously\?/gi, 'really?'],
   [/\bi['’]?m not in the mood for\b/gi, 'I have no patience for'],
   [/\bcut it out\b/gi, 'stop doing that'],
@@ -127,8 +165,8 @@ export const ENGLISH_GAME_IDIOM_REWRITES: ReadonlyArray<[RegExp, string]> = [
   [/\bhang in there\b/gi, 'stay strong'],
   [/\b(?:hold|hang) on(?=\s*(?:[,!?.—\-…]|$))/gi, 'wait a moment'],
   [/\bmy bad\b/gi, 'my fault'],
-  [/\bfor real\b/gi, 'truly'],
-  [/^no way(?=[!.,?—\s]|$)/gi, 'impossible'],
+  [/\bfor real(?=[!.,?—]|$)/gi, 'truly'],
+  [/^no way(?=[!.,?—]|$)/gi, 'impossible'],
   [/\bnever mind\b/gi, 'forget about it'],
   [/\bpiece of cake\b/gi, 'very easy'],
   [/\bout of the blue\b/gi, 'unexpectedly'],
@@ -136,7 +174,7 @@ export const ENGLISH_GAME_IDIOM_REWRITES: ReadonlyArray<[RegExp, string]> = [
   [/\bcount me in\b/gi, 'I will join you'],
   [/\bwhat the (?:hell|heck)\b/gi, 'what on earth'],
   [/\bdoes(?:n['’]| no)t make sense\b/gi, 'does not seem logical'],
-  [/\bmakes? sense\b/gi, 'seems logical'],
+  [/\bmakes? sense(?!\s+of\b)\b/gi, 'seems logical'],
   [/,\s*sweetie(?=[.!?\s,]|$)/gi, ', my dear'],
   [/,\s*partner(?=[.!?\s]|$)/gi, ', my friend']
 ];

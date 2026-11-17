@@ -3,6 +3,7 @@ import {
   EXACT_PHONETIC_OVERRIDES,
   NON_NAME_CAPITALIZED_WORDS,
   SENTENCE_STARTER_NON_NAMES,
+  SPEAKER_ROLE_ARABIC,
   TITLE_PREFIX_ARABIC
 } from './dictionaries/gameLexicon';
 
@@ -18,6 +19,9 @@ export function isLikelySpeakerNameplate(line1: string, line2?: string): boolean
   const trimmed = line1.trim();
   if (trimmed.length < 2 || trimmed.length > 28 || /[.!?,;…"']$/.test(trimmed)) {
     return false;
+  }
+  if (SPEAKER_ROLE_ARABIC[trimmed.toLowerCase()]) {
+    return true;
   }
 
   if (/^[A-ZÀ-Ý][A-ZÀ-Ý0-9 _.'-]+$/.test(trimmed)) {
@@ -182,7 +186,9 @@ function transliterateSingleWord(word: string): string {
 /** Phonetic Latin-to-Arabic transliterator for character names and titles. */
 export function transliterateLatinNameToArabic(fullName: string): string {
   const trimmedFull = fullName.trim();
-  const fullOverride = EXACT_PHONETIC_OVERRIDES[trimmedFull.toLowerCase()];
+  const lowerFull = trimmedFull.toLowerCase();
+  if (SPEAKER_ROLE_ARABIC[lowerFull]) return SPEAKER_ROLE_ARABIC[lowerFull];
+  const fullOverride = EXACT_PHONETIC_OVERRIDES[lowerFull];
   if (fullOverride) return fullOverride;
 
   const parts = trimmedFull.split(/\s+/).filter(Boolean);
@@ -199,5 +205,6 @@ export function transliterateLatinNameToArabic(fullName: string): string {
 }
 
 export function hasExactPhoneticOverride(word: string): boolean {
-  return Boolean(EXACT_PHONETIC_OVERRIDES[word.trim().toLowerCase()]);
+  const lower = word.trim().toLowerCase();
+  return Boolean(SPEAKER_ROLE_ARABIC[lower] || EXACT_PHONETIC_OVERRIDES[lower]);
 }
