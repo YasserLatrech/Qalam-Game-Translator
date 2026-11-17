@@ -31,6 +31,7 @@ import {
   splitSpeakerFromOcrText
 } from '../domain/dialogueExtractor';
 import { DialogueContextMemory } from '../domain/dialogueMemory';
+import { polishArabicGameTranslation } from '../domain/dialogueTextNormalizer';
 import {
   computeLuminanceGrid,
   FrameStabilityDetector,
@@ -1048,9 +1049,13 @@ export class TranslationService {
     latencyMs: number,
     previewDataUrl?: string
   ): DialogueTranslation {
-    const cleanArabic = normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabic));
+    const cleanArabic = polishArabicGameTranslation(
+      normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabic))
+    );
     const cleanSpoken = payload.arabicSpoken?.trim()
-      ? normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabicSpoken))
+      ? polishArabicGameTranslation(
+          normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabicSpoken))
+        )
       : undefined;
     const maxChars = this.settings.appearance.balanceLines
       ? this.settings.appearance.maxCharsPerLine

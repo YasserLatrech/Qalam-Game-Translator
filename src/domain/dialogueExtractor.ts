@@ -88,11 +88,14 @@ const STANDALONE_UI_LABELS = new Set([
 
 function isIconGlyphArtifactToken(token: string): boolean {
   if (!token) return false;
-  // Matches WinRT OCR misreads of Search/Taskbar/UI icons such as "p:-CD", "0:-CD", ":-CD", "q:-", "|:-"
+  // Matches WinRT OCR misreads of Search/Taskbar/UI icons such as "p:-CD", "0:-CD", ":-CD", "q:-", "|:-", "p:", "-CD"
   if (/^[A-Za-z0-9]{0,3}[:;=][\-_+<>\\/|]{1,2}[A-Za-z0-9]{0,4}$/.test(token)) {
     return true;
   }
   if (/^[\\/|~_*^]{1,3}[A-Za-z0-9]{0,2}$/.test(token)) {
+    return true;
+  }
+  if (/^[-+*=<>|\\\/~^]{1,2}[A-Za-z0-9]{1,3}$/.test(token) || /^[A-Za-z0-9]:$/.test(token)) {
     return true;
   }
   return false;
@@ -205,7 +208,14 @@ export function isHudTelemetryNoiseLine(
 
   const { cleanWords, artifactCount } = splitCleanWordsAndIconArtifacts(trimmed);
   if (artifactCount > 0 && cleanWords.length < 3) return true;
-  if (cleanWords.length === 1 && STANDALONE_UI_LABELS.has(cleanWords[0])) return true;
+  if (
+    cleanWords.length >= 1 &&
+    cleanWords.length <= 4 &&
+    !/[!?…]$/.test(trimmed) &&
+    cleanWords.every((w) => STANDALONE_UI_LABELS.has(w))
+  ) {
+    return true;
+  }
 
   const letterCount = trimmed.match(LATIN_LETTER_RX)?.length ?? 0;
   if (letterCount < 2 || !REAL_WORD_RX.test(trimmed)) return true;
