@@ -110,5 +110,11 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
     expect(polishArabicGameTranslation('لا تتعرق. حصلنا على ظهرك، شريك.')).toBe(
       'لا تقلق. نحن نحميك، يا رفيقي.'
     );
+
+    // Windows Taskbar Search + icon-glyph OCR garbage ("Search p:-CD") must be completely ignored
+    const taskbarSearchNoise = extractCleanGameDialogue('Search p:-CD\n01:19\nENG', 'auto', false);
+    expect(taskbarSearchNoise.bodyText).toBe('');
+    const searchPhraseNoise = extractCleanGameDialogue('Type here to search', 'auto', false);
+    expect(searchPhraseNoise.bodyText).toBe('');
   });
 });

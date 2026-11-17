@@ -21,9 +21,109 @@ export interface ExtractedGameDialogue {
   choicesHint: string[];
 }
 
+const STANDALONE_UI_LABELS = new Set([
+  'search',
+  'start',
+  'taskbar',
+  'desktop',
+  'copilot',
+  'widgets',
+  'pinned',
+  'recommended',
+  'auto',
+  'log',
+  'logs',
+  'hide',
+  'skip',
+  'history',
+  'review',
+  'transcript',
+  'playback',
+  'pause',
+  'paused',
+  'resume',
+  'continue',
+  'next',
+  'prev',
+  'back',
+  'close',
+  'menu',
+  'settings',
+  'options',
+  'save',
+  'load',
+  'confirm',
+  'cancel',
+  'replay',
+  'loading',
+  'connecting',
+  'map',
+  'quests',
+  'missions',
+  'inventory',
+  'bag',
+  'party',
+  'team',
+  'character',
+  'characters',
+  'shop',
+  'store',
+  'mail',
+  'friends',
+  'notice',
+  'events',
+  'warp',
+  'archive',
+  'tutorials',
+  'talk',
+  'open',
+  'interact',
+  'examine',
+  'investigate',
+  'exit',
+  'quit',
+  'uid',
+  'cd'
+]);
+
+function isIconGlyphArtifactToken(token: string): boolean {
+  if (!token) return false;
+  // Matches WinRT OCR misreads of Search/Taskbar/UI icons such as "p:-CD", "0:-CD", ":-CD", "q:-", "|:-"
+  if (/^[A-Za-z0-9]{0,3}[:;=][\-_+<>\\/|]{1,2}[A-Za-z0-9]{0,4}$/.test(token)) {
+    return true;
+  }
+  if (/^[\\/|~_*^]{1,3}[A-Za-z0-9]{0,2}$/.test(token)) {
+    return true;
+  }
+  return false;
+}
+
+function splitCleanWordsAndIconArtifacts(text: string): {
+  cleanWords: string[];
+  artifactCount: number;
+} {
+  const withoutButtons = text.replace(/\[[^\]]+\]/g, ' ').trim();
+  const tokens = withoutButtons.split(/\s+/).filter(Boolean);
+  let artifactCount = 0;
+  const cleanWords: string[] = [];
+
+  for (const tok of tokens) {
+    if (isIconGlyphArtifactToken(tok)) {
+      artifactCount += 1;
+      continue;
+    }
+    const stripped = tok.replace(/^[("'“‘]+|[)"'”’.,!?;:…]+$/g, '');
+    if (/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’\-]*$/.test(stripped) && stripped.length >= 2) {
+      cleanWords.push(stripped.toLowerCase());
+    }
+  }
+
+  return { cleanWords, artifactCount };
+}
+
 /**
  * Filters out non-dialogue game HUD telemetry (FPS, GPU stats, compass letters,
- * resolution badges, OCR foliage hallucinations, and Arabic overlay feedback loops).
+ * resolution badges, OCR foliage hallucinations, taskbar/icon noise, and Arabic overlay feedback loops).
  */
 export function isHudTelemetryNoiseLine(
   line: string,
@@ -92,8 +192,20 @@ export function isHudTelemetryNoiseLine(
   ) {
     return true;
   }
+  // Ignore taskbar clocks, dates, language tray badges, Windows Search bar chrome & OCR icon artifacts
+  if (/^\d{1,2}:\d{2}(?:\s*(?:AM|PM))?$/i.test(trimmed)) return true;
+  if (/^\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}$/.test(trimmed)) return true;
+  if (/^(?:ENG|ARA|FRA|JPN|CHN|KOR|USB|Wi-Fi)$/i.test(trimmed)) return true;
+  if (/^(?:Type here to search|Search Windows|Ask me anything|Search the web)/i.test(trimmed)) {
+    return true;
+  }
+
   // Ignore stroke-like OCR hallucinations on foliage/textures (e.g. "II", "ll", "vv", "| l")
   if (/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(trimmed)) return true;
+
+  const { cleanWords, artifactCount } = splitCleanWordsAndIconArtifacts(trimmed);
+  if (artifactCount > 0 && cleanWords.length < 3) return true;
+  if (cleanWords.length === 1 && STANDALONE_UI_LABELS.has(cleanWords[0])) return true;
 
   const letterCount = trimmed.match(LATIN_LETTER_RX)?.length ?? 0;
   if (letterCount < 2 || !REAL_WORD_RX.test(trimmed)) return true;
@@ -115,6 +227,15 @@ export function hasReadableDialogueText(extracted: ExtractedGameDialogue): boole
   }
   if (/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(body)) {
     return false;
+  }
+  const { cleanWords, artifactCount } = splitCleanWordsAndIconArtifacts(body);
+  if (artifactCount > 0 && cleanWords.length < 3) {
+    return false;
+  }
+  if (!extracted.speakerHint && cleanWords.length === 1) {
+    if (STANDALONE_UI_LABELS.has(cleanWords[0]) || !/[.!?…]$/.test(body)) {
+      return false;
+    }
   }
   return REAL_WORD_RX.test(body);
 }
