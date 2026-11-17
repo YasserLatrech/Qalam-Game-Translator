@@ -61,6 +61,37 @@ export function isHudTelemetryNoiseLine(
   if (/^\d{1,4}\s*[x×/]\s*\d{1,4}$/i.test(trimmed)) return true;
   if (/^[\d\s.,:%/+\-x×|()[\]]+$/.test(trimmed)) return true;
   if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(trimmed)) return true;
+  // Ignore UIDs, versions, waves/turns/combat meters, and JRPG/story-mode persistent dialogue HUD buttons
+  if (/^(?:UID|User\s*ID|Ver\.?|Version)\s*[:#]?\s*[A-Za-z0-9._-]{3,}$/i.test(trimmed)) return true;
+  if (
+    /^(?:Wave|Cycle|Turn|Phase|Round|Stage|Floor|Score|EP|DP|ATK|DEF|SPD|CRIT)\s*[:#]?\s*\d[\d\s/%.,]*$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:[12]x\s*(?:Speed)?|Auto\s*-?\s*Battle)$/i.test(trimmed)) return true;
+  if (
+    /^(?:Auto(?:\s*-?\s*Play)?|Log|Logs|Hide(?:\s+UI)?|Skip|History|Review|Transcript|Playback|Pause|Paused|Resume|Continue|Next|Prev|Back|Close|Menu|Settings|Options|Save|Load|Confirm|Cancel|Replay|Loading\.{0,3}|Connecting\.{0,3})(?:[\s|•/·\-]+(?:Auto(?:\s*-?\s*Play)?|Log|Hide(?:\s+UI)?|Skip|History|Review|Continue|Next|Back|Close|Pause))*$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:Tap|Click|Press|Hold)(?:\s+\[?[A-Za-z0-9+/]+\]?|\s+anywhere|\s+any\s+key){0,3}\s+to\s+(?:continue|skip|hide|close|next|confirm|proceed|advance)\.?$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:\[(?:Space|Esc|Escape|Enter|Tab|Shift|Ctrl|Alt|F|E|Q|R|G|X|Y|A|B)\]\s+(?:Skip|Next|Continue|Hide|Log|Auto|Talk|Open|Interact|Close|Confirm|Cancel|Map|Bag|Examine|Investigate)\.?[\s|•/·]*){1,4}$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
   // Ignore stroke-like OCR hallucinations on foliage/textures (e.g. "II", "ll", "vv", "| l")
   if (/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(trimmed)) return true;
 
@@ -183,6 +214,20 @@ export function areDialoguesNearDuplicate(a: string, b: string): boolean {
 }
 
 /**
+ * Returns true when `longerBody` is a direct typewriter continuation/extension of an
+ * incomplete `shorterBody` fragment (same opening prefix, strictly longer text).
+ */
+export function isDialoguePrefixExtension(shorterBody: string, longerBody: string): boolean {
+  const shortCompact = canonicalizeDialogueForDedup(shorterBody).replace(/\s+/g, '');
+  const longCompact = canonicalizeDialogueForDedup(longerBody).replace(/\s+/g, '');
+  if (shortCompact.length < 6 || longCompact.length <= shortCompact.length + 2) {
+    return false;
+  }
+  const probeLen = Math.max(6, Math.min(shortCompact.length - 1, 18));
+  return longCompact.startsWith(shortCompact.slice(0, probeLen));
+}
+
+/**
  * Compares two translated Arabic outputs (main subtitle + choices) for spoken/semantic equivalence.
  */
 export function areArabicOutputsEquivalent(
@@ -285,17 +330,13 @@ export function extractCleanGameDialogue(
     } else if (
       restrictToLowerBandIfFullScreen &&
       ocrInput.bitmapHeight >= 360 &&
-      validBoxes.length > 1
+      validBoxes.length > 0
     ) {
-      // Full-window fallback capture (when no region is drawn): focus on lower subtitle band
-      const dialogueBandCutoffY = ocrInput.bitmapHeight * 0.45;
+      // Full-window fallback capture (when no region is drawn): strictly isolate the bottom
+      // subtitle/choice band so top corner quest trackers, UIDs, or Auto/Log/Skip HUD bars never speak spontaneously
+      const dialogueBandCutoffY = ocrInput.bitmapHeight * 0.4;
       const lowerBand = validBoxes.filter((b) => b.y + b.h >= dialogueBandCutoffY);
-      const lowerCharCount = lowerBand.reduce((acc, b) => acc + b.text.length, 0);
-
-      candidateLines =
-        lowerBand.length > 0 && lowerCharCount >= 4
-          ? lowerBand.map((b) => b.text)
-          : validBoxes.map((b) => b.text);
+      candidateLines = lowerBand.map((b) => b.text);
     } else {
       candidateLines = validBoxes.map((b) => b.text);
     }

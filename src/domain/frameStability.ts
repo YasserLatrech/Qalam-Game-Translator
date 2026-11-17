@@ -113,6 +113,21 @@ export function effectiveSubtitleDelta(a: Uint8Array, b: Uint8Array): number {
 }
 
 /**
+ * Checks whether two consecutive capture grids have settled visually (typewriter stopped growing).
+ */
+export function haveLuminanceGridsSettled(
+  prevGrid: Uint8Array,
+  currentGrid: Uint8Array,
+  settleThreshold = 1.25
+): boolean {
+  const delta = Math.max(
+    meanGridDelta(currentGrid, prevGrid),
+    topCellsMeanDelta(currentGrid, prevGrid, 8) * 0.45
+  );
+  return delta < settleThreshold;
+}
+
+/**
  * Prevents translating half-printed RPG typewriter animations and eliminates redundant
  * API calls when the player stands still on an already-translated screen, while capping
  * wait time so moving 3D game backgrounds behind subtitles still trigger reliably.
@@ -124,6 +139,7 @@ export class FrameStabilityDetector {
   private previousGrid: Uint8Array | null = null;
   private lastTranslatedGrid: Uint8Array | null = null;
   private consecutiveStabilizing = 0;
+  private lastTriggerForcedByCeiling = false;
 
   constructor(options: FrameStabilityOptions = {}) {
     this.changeThreshold = options.changeThreshold ?? 3.2;
@@ -131,10 +147,15 @@ export class FrameStabilityDetector {
     this.maxStabilizingTicks = options.maxStabilizingTicks ?? 3;
   }
 
+  public wasLastTriggerForcedByCeiling(): boolean {
+    return this.lastTriggerForcedByCeiling;
+  }
+
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {
     if (!this.previousGrid) {
       this.previousGrid = currentGrid;
       this.consecutiveStabilizing = 1;
+      this.lastTriggerForcedByCeiling = false;
       return 'stabilizing';
     }
 
@@ -152,6 +173,7 @@ export class FrameStabilityDetector {
       );
       if (deltaFromTranslated < this.changeThreshold) {
         this.consecutiveStabilizing = 0;
+        this.lastTriggerForcedByCeiling = false;
         return 'idle';
       }
     }
@@ -162,13 +184,16 @@ export class FrameStabilityDetector {
       this.consecutiveStabilizing += 1;
       if (this.consecutiveStabilizing >= this.maxStabilizingTicks) {
         this.consecutiveStabilizing = 0;
+        this.lastTriggerForcedByCeiling = true;
         return 'trigger';
       }
+      this.lastTriggerForcedByCeiling = false;
       return 'stabilizing';
     }
 
     // Changed from last translation AND settled between consecutive samples!
     this.consecutiveStabilizing = 0;
+    this.lastTriggerForcedByCeiling = false;
     return 'trigger';
   }
 
@@ -176,11 +201,13 @@ export class FrameStabilityDetector {
     this.lastTranslatedGrid = grid;
     this.previousGrid = grid;
     this.consecutiveStabilizing = 0;
+    this.lastTriggerForcedByCeiling = false;
   }
 
   public reset(): void {
     this.previousGrid = null;
     this.lastTranslatedGrid = null;
     this.consecutiveStabilizing = 0;
+    this.lastTriggerForcedByCeiling = false;
   }
 }

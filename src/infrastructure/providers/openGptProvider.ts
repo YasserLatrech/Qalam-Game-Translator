@@ -26,6 +26,7 @@ interface ChatEndpointOutcome {
   payload: AiStructuredPayload | null;
   status: number;
   modelUsed?: string;
+  errorBody?: string;
 }
 
 export interface OpenGptProviderOptions {
@@ -54,12 +55,48 @@ export class OpenGptProvider implements AiTranslatorPort {
   private readonly fetchFn: typeof fetch;
   private paidOpenRouterCooldownUntil = 0;
   private gemma4FreeCooldownUntil = 0;
+  private openrouterFreeDailyCooldownUntil = 0;
   private cooledOpenRouterKey = '';
+  private invalidGeminiKey = '';
+  private geminiInvalidUntil = 0;
+  private invalidOpenAiKey = '';
+  private openaiInvalidUntil = 0;
+  private invalidGroqKey = '';
+  private groqInvalidUntil = 0;
+  private invalidOpenRouterKey = '';
+  private openrouterInvalidUntil = 0;
+  private pollinationsCooldownUntil = 0;
 
   constructor(options: OpenGptProviderOptions = {}) {
     this.keyResolver = options.keyResolver ?? resolveRuntimeOpenKeys;
     this.fallbackProvider = options.fallbackProvider ?? new QuickFreeProvider();
     this.fetchFn = options.fetchImpl ?? fetch;
+  }
+
+  private hasActiveOpenRouter(keys: ResolvedOpenKeys): boolean {
+    if (!keys.openrouterKey) return false;
+    if (
+      this.invalidOpenRouterKey === keys.openrouterKey &&
+      Date.now() < this.openrouterInvalidUntil
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private hasActiveGemini(keys: ResolvedOpenKeys): boolean {
+    if (!keys.geminiKey) return false;
+    return !(this.invalidGeminiKey === keys.geminiKey && Date.now() < this.geminiInvalidUntil);
+  }
+
+  private hasActiveOpenAi(keys: ResolvedOpenKeys): boolean {
+    if (!keys.openaiKey) return false;
+    return !(this.invalidOpenAiKey === keys.openaiKey && Date.now() < this.openaiInvalidUntil);
+  }
+
+  private hasActiveGroq(keys: ResolvedOpenKeys): boolean {
+    if (!keys.groqKey) return false;
+    return !(this.invalidGroqKey === keys.groqKey && Date.now() < this.groqInvalidUntil);
   }
 
   private buildOpenRouterBody(
@@ -139,11 +176,18 @@ export class OpenGptProvider implements AiTranslatorPort {
         speakerHint,
         choicesHint
       );
-      const refined = await this.fallbackProvider.translateFromText(
-        refinedPrompt,
-        '',
-        settings
-      );
+
+      let refined: AiStructuredPayload | null = null;
+      if (this.fallbackProvider instanceof QuickFreeProvider) {
+        refined = await this.tryPollinationsText(
+          refinedPrompt,
+          'أنت مخرج تعريب ألعاب فيديو محترف. ترجم النص التالي إلى عربية فصحى طبيعية وأعد JSON فقط.'
+        );
+      }
+      if (!refined) {
+        refined = await this.fallbackProvider.translateFromText(refinedPrompt, '', settings);
+      }
+
       if (refined.hasDialogue && refined.arabic.trim().length > 0) {
         return {
           ...payload,
@@ -159,6 +203,39 @@ export class OpenGptProvider implements AiTranslatorPort {
     return payload;
   }
 
+  private async tryPollinationsText(
+    userPrompt: string,
+    systemPrompt: string
+  ): Promise<AiStructuredPayload | null> {
+    if (Date.now() < this.pollinationsCooldownUntil) {
+      return null;
+    }
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt }
+    ];
+    const outcome = await this.tryChatEndpoint({
+      endpoint: 'https://text.pollinations.ai/openai',
+      body: {
+        model: 'openai-fast',
+        messages,
+        reasoning_effort: 'low',
+        temperature: 0.2,
+        max_tokens: 280
+      },
+      timeoutMs: 6500
+    });
+    if (outcome.payload) {
+      return outcome.payload;
+    }
+    if (outcome.status === 402 || outcome.status === 429) {
+      const retryMatch = outcome.errorBody?.match(/retry\s+after\s+(\d+)s/i);
+      const waitSec = retryMatch ? Math.max(15, Number.parseInt(retryMatch[1], 10) + 2) : 46;
+      this.pollinationsCooldownUntil = Date.now() + waitSec * 1000;
+    }
+    return null;
+  }
+
   private async tryOpenRouterCascade(
     openrouterKey: string,
     preferredModelRaw: string,
@@ -169,7 +246,17 @@ export class OpenGptProvider implements AiTranslatorPort {
     if (this.cooledOpenRouterKey !== openrouterKey) {
       this.paidOpenRouterCooldownUntil = 0;
       this.gemma4FreeCooldownUntil = 0;
+      this.openrouterFreeDailyCooldownUntil = 0;
+      this.invalidOpenRouterKey = '';
+      this.openrouterInvalidUntil = 0;
       this.cooledOpenRouterKey = openrouterKey;
+    }
+
+    if (
+      this.invalidOpenRouterKey === openrouterKey &&
+      Date.now() < this.openrouterInvalidUntil
+    ) {
+      return null;
     }
 
     const extraHeaders = {
@@ -191,6 +278,11 @@ export class OpenGptProvider implements AiTranslatorPort {
 
     const skipPaidForCooldown =
       Date.now() < this.paidOpenRouterCooldownUntil && !isPreferredFree;
+    const isFreeDailyExhausted = Date.now() < this.openrouterFreeDailyCooldownUntil;
+
+    if (skipPaidForCooldown && isFreeDailyExhausted) {
+      return null;
+    }
 
     const paidList = isVision
       ? [safePreferred, 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']
@@ -209,6 +301,9 @@ export class OpenGptProvider implements AiTranslatorPort {
 
     const triedModels = new Set<string>();
     for (const model of candidateModels) {
+      if ((model === 'openrouter/free' || model.includes(':free')) && isFreeDailyExhausted) {
+        continue;
+      }
       triedModels.add(model);
 
       const outcome = await this.tryChatEndpoint({
@@ -216,7 +311,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         apiKey: openrouterKey,
         extraHeaders,
         body: this.buildOpenRouterBody(model, messages, isVision),
-        timeoutMs: isVision ? 7500 : 6500
+        timeoutMs: isVision ? 6500 : 5500
       });
 
       if (outcome.payload) {
@@ -224,7 +319,16 @@ export class OpenGptProvider implements AiTranslatorPort {
       }
 
       if (outcome.status === 401 || outcome.status === 403) {
+        this.invalidOpenRouterKey = openrouterKey;
+        this.openrouterInvalidUntil = Date.now() + 30 * 60_000;
         break;
+      }
+
+      if (outcome.status === 429 && /free-models-per-day/i.test(outcome.errorBody ?? '')) {
+        this.openrouterFreeDailyCooldownUntil = Date.now() + 10 * 60_000;
+        if (model === 'openrouter/free' || model.includes(':free')) {
+          break;
+        }
       }
 
       if (outcome.status === 429 && model === 'google/gemma-4-26b-a4b-it:free') {
@@ -232,8 +336,16 @@ export class OpenGptProvider implements AiTranslatorPort {
         continue;
       }
 
+      if (outcome.status === 0 && model === 'openrouter/free') {
+        this.openrouterFreeDailyCooldownUntil = Date.now() + 2 * 60_000;
+        break;
+      }
+
       if (outcome.status === 402) {
         this.paidOpenRouterCooldownUntil = Date.now() + 5 * 60_000;
+        if (Date.now() < this.openrouterFreeDailyCooldownUntil) {
+          break;
+        }
         const freeFallbacks = isVision ? this.getVisionFreeModels() : ['openrouter/free'];
         for (const freeModel of freeFallbacks) {
           if (triedModels.has(freeModel)) {
@@ -245,10 +357,18 @@ export class OpenGptProvider implements AiTranslatorPort {
             apiKey: openrouterKey,
             extraHeaders,
             body: this.buildOpenRouterBody(freeModel, messages, isVision),
-            timeoutMs: isVision ? 7500 : 6500
+            timeoutMs: isVision ? 6500 : 5500
           });
           if (freeOutcome.payload) {
             return this.refineVisionOutputIfNeeded(freeOutcome, isVision, settings);
+          }
+          if (
+            (freeOutcome.status === 429 &&
+              /free-models-per-day/i.test(freeOutcome.errorBody ?? '')) ||
+            (freeOutcome.status === 0 && freeModel === 'openrouter/free')
+          ) {
+            this.openrouterFreeDailyCooldownUntil = Date.now() + 10 * 60_000;
+            break;
           }
           if (freeOutcome.status === 429 && freeModel === 'google/gemma-4-26b-a4b-it:free') {
             this.gemma4FreeCooldownUntil = Date.now() + 60_000;
@@ -265,11 +385,17 @@ export class OpenGptProvider implements AiTranslatorPort {
     const keys = this.keyResolver(settings);
     const groqModel =
       settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+    const orVisionActive =
+      this.hasActiveOpenRouter(keys) &&
+      !(
+        Date.now() < this.paidOpenRouterCooldownUntil &&
+        Date.now() < this.openrouterFreeDailyCooldownUntil
+      );
     return Boolean(
-      keys.openrouterKey ||
-        keys.openaiKey ||
-        keys.geminiKey ||
-        (keys.groqKey && modelSupportsVision('groq', groqModel))
+      orVisionActive ||
+        this.hasActiveOpenAi(keys) ||
+        this.hasActiveGemini(keys) ||
+        (this.hasActiveGroq(keys) && modelSupportsVision('groq', groqModel))
     );
   }
 
@@ -313,7 +439,13 @@ export class OpenGptProvider implements AiTranslatorPort {
         }),
         signal: AbortSignal.timeout(7500)
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        if (response.status === 400 || response.status === 401 || response.status === 403) {
+          this.invalidGeminiKey = geminiKey;
+          this.geminiInvalidUntil = Date.now() + 30 * 60_000;
+        }
+        return null;
+      }
       const data = (await response.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
@@ -361,7 +493,7 @@ export class OpenGptProvider implements AiTranslatorPort {
     ];
 
     // Tier 1: Direct OpenAI GPT Vision
-    if (keys.openaiKey) {
+    if (this.hasActiveOpenAi(keys)) {
       const openAiModel = settings.credentials.openaiModel.trim() || 'gpt-4.1-mini';
       const directOutcome = await this.tryChatEndpoint({
         endpoint: 'https://api.openai.com/v1/chat/completions',
@@ -378,10 +510,14 @@ export class OpenGptProvider implements AiTranslatorPort {
       if (directOutcome.payload) {
         return directOutcome.payload;
       }
+      if (directOutcome.status === 401 || directOutcome.status === 403) {
+        this.invalidOpenAiKey = keys.openaiKey;
+        this.openaiInvalidUntil = Date.now() + 30 * 60_000;
+      }
     }
 
     // Tier 2: Direct Google Gemini Vision
-    if (keys.geminiKey) {
+    if (this.hasActiveGemini(keys)) {
       const gemPayload = await this.tryGeminiDirectVision(
         keys.geminiKey,
         settings.credentials.geminiModel,
@@ -395,7 +531,7 @@ export class OpenGptProvider implements AiTranslatorPort {
     }
 
     // Tier 3: Sub-Second OpenRouter Vision (`gemini-2.5-flash` -> `gpt-4o-mini` -> `gemma-4` / `openrouter/free`)
-    if (keys.openrouterKey) {
+    if (this.hasActiveOpenRouter(keys)) {
       const orPayload = await this.tryOpenRouterCascade(
         keys.openrouterKey,
         settings.credentials.openrouterModel,
@@ -411,7 +547,7 @@ export class OpenGptProvider implements AiTranslatorPort {
     // Tier 4: Direct Groq Llama-4 Vision
     const groqModel =
       settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
-    if (keys.groqKey && modelSupportsVision('groq', groqModel)) {
+    if (this.hasActiveGroq(keys) && modelSupportsVision('groq', groqModel)) {
       const groqOutcome = await this.tryChatEndpoint({
         endpoint: 'https://api.groq.com/openai/v1/chat/completions',
         apiKey: keys.groqKey,
@@ -425,6 +561,10 @@ export class OpenGptProvider implements AiTranslatorPort {
       });
       if (groqOutcome.payload) {
         return groqOutcome.payload;
+      }
+      if (groqOutcome.status === 401 || groqOutcome.status === 403) {
+        this.invalidGroqKey = keys.groqKey;
+        this.groqInvalidUntil = Date.now() + 30 * 60_000;
       }
     }
 
@@ -447,7 +587,7 @@ export class OpenGptProvider implements AiTranslatorPort {
     ];
 
     // Tier 1: Direct OpenAI GPT
-    if (keys.openaiKey) {
+    if (this.hasActiveOpenAi(keys)) {
       const openAiModel = settings.credentials.openaiModel.trim() || 'gpt-4.1-mini';
       const directOutcome = await this.tryChatEndpoint({
         endpoint: 'https://api.openai.com/v1/chat/completions',
@@ -464,10 +604,14 @@ export class OpenGptProvider implements AiTranslatorPort {
       if (directOutcome.payload) {
         return directOutcome.payload;
       }
+      if (directOutcome.status === 401 || directOutcome.status === 403) {
+        this.invalidOpenAiKey = keys.openaiKey;
+        this.openaiInvalidUntil = Date.now() + 30 * 60_000;
+      }
     }
 
     // Tier 2: Sub-Second OpenRouter Cascade with instant 402 credit-limit failover
-    if (keys.openrouterKey) {
+    if (this.hasActiveOpenRouter(keys)) {
       const orPayload = await this.tryOpenRouterCascade(
         keys.openrouterKey,
         settings.credentials.openrouterModel,
@@ -481,7 +625,7 @@ export class OpenGptProvider implements AiTranslatorPort {
     }
 
     // Tier 2.5: Direct Groq / DeepSeek Open Keys if present cleanly before public keyless
-    if (keys.groqKey) {
+    if (this.hasActiveGroq(keys)) {
       const groqModel =
         settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
       const groqOutcome = await this.tryChatEndpoint({
@@ -497,6 +641,10 @@ export class OpenGptProvider implements AiTranslatorPort {
       });
       if (groqOutcome.payload) {
         return groqOutcome.payload;
+      }
+      if (groqOutcome.status === 401 || groqOutcome.status === 403) {
+        this.invalidGroqKey = keys.groqKey;
+        this.groqInvalidUntil = Date.now() + 30 * 60_000;
       }
     }
 
@@ -519,20 +667,10 @@ export class OpenGptProvider implements AiTranslatorPort {
       }
     }
 
-    // Tier 3: Public Keyless Open GPT (`openai-fast` with `reasoning_effort: 'low'`)
-    const publicOutcome = await this.tryChatEndpoint({
-      endpoint: 'https://text.pollinations.ai/openai',
-      body: {
-        model: 'openai-fast',
-        messages,
-        reasoning_effort: 'low',
-        temperature: 0.25,
-        max_tokens: 300
-      },
-      timeoutMs: 7500
-    });
-    if (publicOutcome.payload) {
-      return publicOutcome.payload;
+    // Tier 3: Public Keyless Open GPT (`openai-fast`, throttled to avoid 402 storms)
+    const publicPayload = await this.tryPollinationsText(userPrompt, systemPrompt);
+    if (publicPayload) {
+      return publicPayload;
     }
 
     // Tier 4: Emergency safety net so live gameplay never halts (marked so memory isn't polluted)
@@ -571,7 +709,8 @@ export class OpenGptProvider implements AiTranslatorPort {
       });
 
       if (!response.ok) {
-        return { payload: null, status: response.status };
+        const errorBody = await response.text().catch(() => '');
+        return { payload: null, status: response.status, errorBody };
       }
 
       const data = (await response.json()) as ChatCompletionEnvelope;

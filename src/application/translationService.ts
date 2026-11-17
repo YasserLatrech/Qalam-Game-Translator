@@ -21,17 +21,20 @@ import {
   areArabicOutputsEquivalent,
   areDialoguesNearDuplicate,
   buildCompletenessSignature,
+  computeBigramDiceSimilarity,
   countAlphanumericGrowthChars,
   type ExtractedGameDialogue,
   extractCleanGameDialogue,
   hasReadableDialogueText,
+  isDialoguePrefixExtension,
   isInvalidOrHallucinatedVisionOutput,
   splitSpeakerFromOcrText
 } from '../domain/dialogueExtractor';
 import { DialogueContextMemory } from '../domain/dialogueMemory';
 import {
   computeLuminanceGrid,
-  FrameStabilityDetector
+  FrameStabilityDetector,
+  haveLuminanceGridsSettled
 } from '../domain/frameStability';
 import {
   buildLocalizationSystemPrompt,
@@ -56,7 +59,7 @@ export {
 type SnapshotListener = (snapshot: RuntimeSnapshot) => void;
 type NewDialogueListener = (translation: DialogueTranslation, settings: AppSettings) => void;
 
-const REAPPEAR_SUPPRESS_MS = 20_000;
+const REAPPEAR_SUPPRESS_MS = 60_000;
 
 interface DedupSourceSnapshot {
   style: AppSettings['arabicStyle'];
@@ -102,16 +105,25 @@ function isExtractedSameDialogue(
   if (candidate.style !== style) {
     return false;
   }
+  const current = toDedupSourceSnapshot(extracted, style);
+  const bodyMatches =
+    areDialoguesNearDuplicate(current.bodyKey, candidate.bodyKey) ||
+    areDialoguesNearDuplicate(current.compositeKey, candidate.compositeKey);
+  if (!bodyMatches) {
+    return false;
+  }
   const speakerA = extracted.speakerHint?.trim().toLowerCase() ?? '';
   const speakerB = candidate.speakerHint?.trim().toLowerCase() ?? '';
   if (speakerA && speakerB && speakerA !== speakerB) {
-    return false;
+    const relatedSpeaker =
+      speakerA.includes(speakerB) ||
+      speakerB.includes(speakerA) ||
+      computeBigramDiceSimilarity(speakerA, speakerB) >= 0.72;
+    if (!relatedSpeaker && current.bodyKey.length < 22) {
+      return false;
+    }
   }
-  const current = toDedupSourceSnapshot(extracted, style);
-  return (
-    areDialoguesNearDuplicate(current.bodyKey, candidate.bodyKey) ||
-    areDialoguesNearDuplicate(current.compositeKey, candidate.compositeKey)
-  );
+  return true;
 }
 
 export class TranslationService {
@@ -129,9 +141,9 @@ export class TranslationService {
 
   private readonly memory = new DialogueContextMemory(8, 120);
   private readonly stability = new FrameStabilityDetector({
-    changeThreshold: 3.2,
-    settleThreshold: 1.2,
-    maxStabilizingTicks: 3
+    changeThreshold: 3.8,
+    settleThreshold: 1.25,
+    maxStabilizingTicks: 6
   });
   private readonly providerMap = new Map<AiProviderId, AiTranslatorPort>();
   private readonly listeners = new Set<SnapshotListener>();
@@ -521,6 +533,43 @@ export class TranslationService {
         };
         this.notify();
 
+        if (isFromAutoWatch && this.stability.wasLastTriggerForcedByCeiling()) {
+          try {
+            const probeBmp = await this.screenCapture.captureBitmapOnly(
+              this.settings.captureRegion
+            );
+            let prevProbeGrid = computeLuminanceGrid(
+              probeBmp.rgbaBuffer,
+              probeBmp.width,
+              probeBmp.height
+            );
+            for (let vPass = 0; vPass < 3; vPass++) {
+              await delay(95);
+              if (this.isStaleRun(reqGen)) {
+                return null;
+              }
+              const nextBmp = await this.screenCapture.captureBitmapOnly(
+                this.settings.captureRegion
+              );
+              if (this.isStaleRun(reqGen)) {
+                return null;
+              }
+              const nextProbeGrid = computeLuminanceGrid(
+                nextBmp.rgbaBuffer,
+                nextBmp.width,
+                nextBmp.height
+              );
+              const settled = haveLuminanceGridsSettled(prevProbeGrid, nextProbeGrid, 1.25);
+              prevProbeGrid = nextProbeGrid;
+              if (settled) {
+                break;
+              }
+            }
+          } catch {
+            // Continue cleanly to captureFullFrame if lightweight probe fails
+          }
+        }
+
         const frame = await this.screenCapture.captureFullFrame(this.settings.captureRegion, {
           includePng: false
         });
@@ -676,7 +725,7 @@ export class TranslationService {
         if (activeSnap.supportsMultiPass) {
           let currCompSig = buildCompletenessSignature(activeSnap.extracted);
           let currGrowthLen = countAlphanumericGrowthChars(currCompSig);
-          const maxChecks = isFromAutoWatch ? 5 : 1;
+          const maxChecks = isFromAutoWatch ? 8 : 1;
 
           for (let check = 0; check < maxChecks; check++) {
             await delay(check === 0 ? 78 : 92);
@@ -826,10 +875,13 @@ export class TranslationService {
       }
 
       if (usesVision && payload.original && !activeSourceSnap) {
+        const visionChoicesHint = (payload.choices ?? [])
+          .map((c) => c.original?.trim() || c.arabic.trim())
+          .filter(Boolean);
         const visionExtracted: ExtractedGameDialogue = {
           speakerHint: payload.speakerOriginal ?? payload.speaker ?? null,
           bodyText: payload.original,
-          choicesHint: []
+          choicesHint: visionChoicesHint
         };
         const visionRepeat = this.findUninterruptedRepeat(
           visionExtracted,
@@ -859,7 +911,12 @@ export class TranslationService {
         previewDataUrlForResult
       );
 
-      return this.recordAndPublish(finalized, activeSourceSnap, Boolean(payload.isFallback));
+      return this.recordAndPublish(
+        finalized,
+        activeSourceSnap,
+        Boolean(payload.isFallback),
+        Boolean(isFromAutoWatch && previousCurrent)
+      );
     } catch (err: unknown) {
       const appErr =
         err instanceof AppError
@@ -1041,19 +1098,34 @@ export class TranslationService {
   private recordAndPublish(
     finalized: DialogueTranslation,
     sourceSnap: DedupSourceSnapshot | null = null,
-    skipMemoryCache = false
+    skipMemoryCache = false,
+    isContinuousAutoScreen = false
   ): DialogueTranslation {
     const prevPublished = this.lastPublishedEntry;
+    const withinRepeatWindow =
+      prevPublished !== null &&
+      (isContinuousAutoScreen ||
+        Date.now() - prevPublished.publishedAt <= REAPPEAR_SUPPRESS_MS);
+    const sameArabicOutput = Boolean(
+      prevPublished &&
+        areArabicOutputsEquivalent(
+          finalized.arabicRaw,
+          finalized.choices,
+          prevPublished.translation.arabicRaw,
+          prevPublished.translation.choices
+        )
+    );
+    const sameSourceBody = Boolean(
+      sourceSnap &&
+        prevPublished?.bodyKey &&
+        areDialoguesNearDuplicate(sourceSnap.bodyKey, prevPublished.bodyKey)
+    );
+
     if (
       prevPublished &&
       prevPublished.style === this.settings.arabicStyle &&
-      Date.now() - prevPublished.publishedAt <= REAPPEAR_SUPPRESS_MS &&
-      areArabicOutputsEquivalent(
-        finalized.arabicRaw,
-        finalized.choices,
-        prevPublished.translation.arabicRaw,
-        prevPublished.translation.choices
-      )
+      withinRepeatWindow &&
+      (sameArabicOutput || sameSourceBody)
     ) {
       if (!skipMemoryCache) {
         this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
@@ -1069,6 +1141,22 @@ export class TranslationService {
       return preserved;
     }
 
+    const isContinuousExtension = Boolean(
+      isContinuousAutoScreen &&
+        prevPublished &&
+        prevPublished.style === this.settings.arabicStyle &&
+        Date.now() - prevPublished.publishedAt <= 4500 &&
+        sourceSnap?.bodyKey &&
+        prevPublished.bodyKey &&
+        isDialoguePrefixExtension(prevPublished.bodyKey, sourceSnap.bodyKey)
+    );
+    const shouldSuppressExtensionVoice = Boolean(
+      isContinuousExtension &&
+        prevPublished &&
+        prevPublished.translation.arabicRaw.length >= 26 &&
+        prevPublished.translation.arabicRaw.length / Math.max(1, finalized.arabicRaw.length) >= 0.55
+    );
+
     if (!skipMemoryCache) {
       this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
     }
@@ -1082,7 +1170,9 @@ export class TranslationService {
         finalized.arabicRaw,
         finalized.choices
       );
-    if (!isDuplicateTop) {
+    if (isContinuousExtension && topHistory && topHistory.id === prevPublished?.translation.id) {
+      this.history = [finalized, ...this.history.slice(1)].slice(0, 15);
+    } else if (!isDuplicateTop) {
       this.history = [finalized, ...this.history].slice(0, 15);
     }
 
@@ -1103,8 +1193,10 @@ export class TranslationService {
 
     this.overlayState = { status: 'ready', current: finalized };
     this.notify();
-    for (const dl of this.dialogueListeners) {
-      dl(finalized, this.settings);
+    if (!shouldSuppressExtensionVoice) {
+      for (const dl of this.dialogueListeners) {
+        dl(finalized, this.settings);
+      }
     }
     return finalized;
   }

@@ -144,7 +144,54 @@ const NON_NAME_CAPITALIZED_WORDS = new Set([
   'quest',
   'journal',
   'power',
-  'grid'
+  'grid',
+  // Common English contractions & RPG faction/title nouns (never mask as person names)
+  "don't",
+  "doesn't",
+  "didn't",
+  "won't",
+  "wouldn't",
+  "can't",
+  "couldn't",
+  "shouldn't",
+  "isn't",
+  "aren't",
+  "wasn't",
+  "weren't",
+  "haven't",
+  "hasn't",
+  "you're",
+  "we're",
+  "they're",
+  "it's",
+  "that's",
+  "there's",
+  "here's",
+  "what's",
+  "let's",
+  "he's",
+  "she's",
+  'legion',
+  'antimatter',
+  'astral',
+  'express',
+  'trailblazer',
+  'order',
+  'council',
+  'empire',
+  'republic',
+  'alliance',
+  'federation',
+  'kingdom',
+  'company',
+  'academy',
+  'station',
+  'aeon',
+  'aeons',
+  'society',
+  'guild',
+  'division',
+  'corp'
 ]);
 
 const SENTENCE_STARTER_NON_NAMES = new Set([
@@ -368,7 +415,43 @@ const EXACT_PHONETIC_OVERRIDES: Record<string, string> = {
   max: 'ماكس',
   chloe: 'كلوي',
   lara: 'لارا',
-  croft: 'كروفت'
+  croft: 'كروفت',
+  // Honkai: Star Rail, JRPG & Story-Mode Names/Terms
+  'march 7th': 'مارتش سيفنث',
+  march: 'مارتش',
+  trailblazer: 'الرائد',
+  stellaron: 'ستيلارون',
+  kafka: 'كافكا',
+  himeko: 'هيميكو',
+  welt: 'ويلت',
+  'dan heng': 'دان هنغ',
+  dan: 'دان',
+  heng: 'هنغ',
+  'pom-pom': 'بوم بوم',
+  firefly: 'فايرفلاي',
+  acheron: 'أكيرون',
+  robin: 'روبن',
+  sunday: 'سانداي',
+  aventurine: 'أفينتورين',
+  'black swan': 'بلاك سوان',
+  bronya: 'برونيا',
+  seele: 'سيلي',
+  tingyun: 'تينغيون',
+  'jing yuan': 'جينغ يوان',
+  shepard: 'شيبارد',
+  garrus: 'غاروس',
+  liara: 'ليارا',
+  tali: 'تالي',
+  johnny: 'جوني',
+  silverhand: 'سيلفرهاند',
+  songbird: 'سونغبيرد',
+  noctis: 'نوكتيس',
+  sephiroth: 'سيفيروث',
+  furina: 'فورينا',
+  nahida: 'ناهيدا',
+  zhongli: 'جونغلي',
+  kiana: 'كيانا',
+  jinx: 'جينكس'
 };
 
 /**
@@ -521,6 +604,7 @@ export function isLikelySpeakerNameplate(line1: string, line2?: string): boolean
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     if (i > 0 && particles.has(w.toLowerCase())) continue;
+    if (i > 0 && /^\d+(?:st|nd|rd|th)?$/i.test(w)) continue;
     if (!/^[A-ZÀ-Ý][A-Za-zÀ-ÿ0-9.'’-]*$/.test(w)) {
       return false;
     }
@@ -575,6 +659,11 @@ export function extractProperNamesFromDialogue(
 ): string[] {
   const found = new Set<string>();
   const knownLower = new Set(Array.from(knownNames, (n) => n.toLowerCase()));
+
+  // Preserve ordinal/numbered character names (e.g. "March 7th") before month exclusion runs
+  if (/\bMarch\s+7th\b/.test(repairedText)) {
+    found.add('March 7th');
+  }
 
   // When >= 80% of 3+ words are Title-Case (e.g. player choices or UI banners like
   // "Draw Silver Sword"), capitalization loses its proper-noun signal; only match known names.
@@ -757,6 +846,12 @@ function transliterateSingleWord(word: string): string {
  * (e.g. `Soap` -> `سوب`, `Dutch` -> `داتش`, `Price` -> `برايس`, `Faith` -> `فيث`).
  */
 export function transliterateLatinNameToArabic(fullName: string): string {
+  const trimmedFull = fullName.trim();
+  const fullOverride = EXACT_PHONETIC_OVERRIDES[trimmedFull.toLowerCase()];
+  if (fullOverride) {
+    return fullOverride;
+  }
+
   const titleMap: Record<string, string> = {
     captain: 'الكابتن',
     capt: 'الكابتن',
@@ -811,4 +906,66 @@ export function transliterateLatinNameToArabic(fullName: string): string {
 
 export function hasExactPhoneticOverride(word: string): boolean {
   return Boolean(EXACT_PHONETIC_OVERRIDES[word.trim().toLowerCase()]);
+}
+
+const ENGLISH_GAME_IDIOM_REWRITES: ReadonlyArray<[RegExp, string]> = [
+  [/\bdon['’]t sweat it\b/gi, 'do not worry'],
+  [/\bdo not sweat it\b/gi, 'do not worry'],
+  [/\bi['’]?ve got your back\b/gi, 'I will protect you'],
+  [/\bwe['’]?ve got your back\b/gi, 'we will protect you'],
+  [/\bgot your back\b/gi, 'protect you'],
+  [/\bwatch your back\b/gi, 'stay alert'],
+  [/\byou['’]ve got to be kidding me\b/gi, 'you must be joking'],
+  [/\byou gotta be kidding me\b/gi, 'you must be joking'],
+  [/\bcut it out\b/gi, 'stop doing that'],
+  [/\bknock it off\b/gi, 'stop doing that'],
+  [/\bgive me a break\b/gi, 'spare me this nonsense'],
+  [/\btake it easy\b/gi, 'calm down'],
+  [/\bpull yourself together\b/gi, 'compose yourself'],
+  [/\bkeep it together\b/gi, 'stay composed'],
+  [/\bhang in there\b/gi, 'stay strong'],
+  [/\b(?:hold|hang) on(?=\s*(?:[,!?.—\-…]|$))/gi, 'wait a moment'],
+  [/\bmy bad\b/gi, 'my fault'],
+  [/\bfor real\b/gi, 'truly'],
+  [/^no way(?=[!.,?—\s]|$)/gi, 'impossible'],
+  [/\bnever mind\b/gi, 'forget about it'],
+  [/\bpiece of cake\b/gi, 'very easy'],
+  [/\bout of the blue\b/gi, 'suddenly'],
+  [/\bfair enough\b/gi, 'that is reasonable'],
+  [/\bcount me in\b/gi, 'I will join you'],
+  [/\bwhat the (?:hell|heck)\b/gi, 'what on earth'],
+  [/\bdoes(?:n['’]| no)t make sense\b/gi, 'does not seem logical'],
+  [/\bmakes? sense\b/gi, 'seems logical'],
+  [/,\s*partner(?=[.!?\s]|$)/gi, ', my friend']
+];
+
+/**
+ * Rewrites common idiomatic English game/RPG expressions into direct phrasing before MT fallback
+ * so literary Fusha localization never produces grotesque literal calques.
+ */
+export function rewriteEnglishGameIdiomsForTranslation(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of ENGLISH_GAME_IDIOM_REWRITES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+const ARABIC_MT_POLISH_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
+  [/لا تتعرّ?ق/g, 'لا تقلق'],
+  [/(?:لقد )?حصلنا على ظهرك/g, 'نحن نحميك'],
+  [/(?:لدي|أملك) ظهرك/g, 'أنا أساندك'],
+  [/أعطني استراحة/g, 'كفى هذا'],
+  [/،\s*شريك([.!؟]?)/g, '، يا رفيقي$1']
+];
+
+/**
+ * Polishes fallback Arabic machine-translated lines to eliminate literal idiom calques.
+ */
+export function polishArabicGameTranslation(arabic: string): string {
+  let out = arabic.trim();
+  for (const [pattern, replacement] of ARABIC_MT_POLISH_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
 }

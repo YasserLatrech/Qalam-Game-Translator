@@ -2,7 +2,9 @@ import { AppError, type AiTranslatorPort } from '../../application/ports';
 import {
   extractProperNamesFromDialogue,
   hasExactPhoneticOverride,
+  polishArabicGameTranslation,
   repairOcrPunctuationAndSpacing,
+  rewriteEnglishGameIdiomsForTranslation,
   transliterateLatinNameToArabic
 } from '../../domain/dialogueTextNormalizer';
 import type { AiStructuredPayload } from '../../shared/schemas';
@@ -66,7 +68,25 @@ const KNOWN_FEMALE_NAMES = new Set([
   'may',
   'june',
   'april',
-  'dawn'
+  'dawn',
+  'march',
+  'march 7th',
+  'kafka',
+  'himeko',
+  'firefly',
+  'robin',
+  'acheron',
+  'bronya',
+  'seele',
+  'tingyun',
+  'black',
+  'furina',
+  'nahida',
+  'kiana',
+  'jinx',
+  'liara',
+  'tali',
+  'songbird'
 ]);
 
 function isLikelyFemaleProperName(name: string, glossary: GlossaryEntry[]): boolean {
@@ -74,6 +94,7 @@ function isLikelyFemaleProperName(name: string, glossary: GlossaryEntry[]): bool
   const gloss = glossary.find((g) => g.source.trim().toLowerCase() === lower);
   if (gloss?.genderHint === 'female') return true;
   if (gloss?.genderHint === 'male') return false;
+  if (KNOWN_FEMALE_NAMES.has(lower)) return true;
 
   const firstWord = lower.split(/\s+/)[0] ?? '';
   if (firstWord === 'lady' || firstWord === 'queen' || firstWord === 'princess' || firstWord === 'sister' || firstWord === 'mother' || firstWord === 'mrs' || firstWord === 'ms') {
@@ -259,6 +280,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
     }
 
     // 3. Multi-word or single-word exact phonetic override check
+    if (hasExactPhoneticOverride(cleaned)) {
+      const exact = transliterateLatinNameToArabic(cleaned);
+      this.properNameCache.set(cacheKey, exact);
+      return exact;
+    }
     const words = cleaned.split(/\s+/);
     if (words.every((w) => hasExactPhoneticOverride(w))) {
       const exact = words.map((w) => transliterateLatinNameToArabic(w)).join(' ');
@@ -344,7 +370,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
       });
     }
 
-    // 3. Detect Capitalized Proper Names inside the sentence and swap them with unambiguous
+    // 3. Rewrite idiomatic game phrasing BEFORE name extraction so contractions ("Don't") don't
+    //    masquerade as Proper Names and MT produces clean Fusha
+    masked = rewriteEnglishGameIdiomsForTranslation(masked);
+
+    // 4. Detect Capitalized Proper Names inside the sentence and swap them with unambiguous
     //    gender-matched Arabic-friendly Name Carriers so vocative "يا", verb gender, and
     //    possessive "'s" ("Rose's camp" -> "معسكر روز") translate with 100% natural grammar!
     const detectedNames = extractProperNamesFromDialogue(
@@ -420,7 +450,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
       return protectedTokens[idx] ?? '';
     });
 
-    return translated.trim();
+    return polishArabicGameTranslation(translated);
   }
 
   public async translateFromText(

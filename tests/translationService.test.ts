@@ -656,4 +656,113 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(mocks.geminiMock.translateFromVision).toHaveBeenCalledTimes(1);
     expect(mocks.geminiMock.translateFromText).toHaveBeenCalledTimes(2);
   });
+
+  it('waits for Vision typewriter pixels to settle on motion ceiling, suppresses >25s re-speaks even on AI rewording & speaker delta, and ignores Star Rail HUD chrome', async () => {
+    // 1. Star Rail pure exploration HUD (top quest + corner controls) with NO lower subtitle -> zero triggers!
+    const starRailHudOnly = extractCleanGameDialogue(
+      {
+        text: 'Auto | Log | Hide | Skip\nUID: 701234567\nQUEST: SPEAK TO HIMEKO\n[Space] Continue',
+        bitmapWidth: 1920,
+        bitmapHeight: 1080,
+        lines: [
+          { text: 'Auto | Log | Hide | Skip', x: 1620, y: 36, w: 250, h: 26 },
+          { text: 'QUEST: SPEAK TO HIMEKO', x: 48, y: 180, w: 320, h: 28 },
+          { text: 'UID: 701234567', x: 42, y: 1035, w: 180, h: 22 },
+          { text: '[Space] Continue', x: 860, y: 980, w: 200, h: 24 }
+        ]
+      },
+      'en-US',
+      true
+    );
+    expect(starRailHudOnly.bodyText).toBe('');
+    expect(starRailHudOnly.choicesHint).toEqual([]);
+
+    // 2. Vision typewriter ceiling wait + >25s uninterrupted pause without re-speaking despite AI rewording & speaker variance
+    vi.useFakeTimers();
+    try {
+      let fillIdx = 0;
+      const fillValues = [20, 40, 75, 110, 145, 180, 215, 215, 215, 215];
+      const makeBox = (val: number) => {
+        const buf = new Uint8Array(64 * 24 * 4);
+        for (let i = 0; i < buf.length; i += 4) {
+          buf[i] = val;
+          buf[i + 1] = val;
+          buf[i + 2] = val;
+          buf[i + 3] = 255;
+        }
+        return buf;
+      };
+
+      const mocks = createMocks({
+        activeProvider: 'gemini',
+        credentials: {
+          ...DEFAULT_APP_SETTINGS.credentials,
+          geminiApiKey: 'test-gemini-key'
+        }
+      });
+
+      mocks.screenCapture.captureBitmapOnly = vi.fn(async () => {
+        const val = fillValues[Math.min(fillIdx++, fillValues.length - 1)];
+        return { width: 64, height: 24, rgbaBuffer: makeBox(val) };
+      });
+      mocks.screenCapture.captureFullFrame = vi.fn(async () => ({
+        width: 64,
+        height: 24,
+        rgbaBuffer: makeBox(215),
+        pngBase64: 'ZmFrZS1wbmc=',
+        dataUrl: 'data:image/png;base64,ZmFrZS1wbmc='
+      }));
+
+      let visionCall = 0;
+      mocks.geminiMock.translateFromVision = vi.fn(async () => {
+        visionCall += 1;
+        return {
+          hasDialogue: true,
+          kind: 'dialogue' as const,
+          speaker: visionCall === 1 ? 'مارتش سيفنث' : 'مارتش',
+          speakerOriginal: visionCall === 1 ? 'March 7th' : 'March',
+          arabic:
+            visionCall === 1
+              ? 'انتظر! إن كانت كافكا تريد منا العثور على ستيلارون، فما الذي تخفيه؟'
+              : 'تمهّل! إذا أرادت كافكا أن نجد ستيلارون، فما سرها الآخر؟',
+          choices: [],
+          original: 'Wait! If Kafka wanted us to find the Stellaron, what else is she hiding?'
+        };
+      });
+
+      const service = new TranslationService(
+        mocks.configStore,
+        mocks.screenCapture,
+        mocks.localOcr,
+        mocks.providers
+      );
+      await service.initialize();
+      service.setAutoWatchingState(true);
+
+      const publishedSpy = vi.fn();
+      service.onDialoguePublished(publishedSpy);
+
+      // Drive 5 stabilizing ticks, then 6th hits ceiling -> pollAutoWatchTick waits for typewriter settle inside translateCurrentScreen!
+      for (let t = 0; t < 5; t++) {
+        await service.pollAutoWatchTick();
+        expect(mocks.geminiMock.translateFromVision).not.toHaveBeenCalled();
+      }
+
+      const triggerPromise = service.pollAutoWatchTick();
+      await vi.runAllTimersAsync();
+      await triggerPromise;
+
+      expect(mocks.geminiMock.translateFromVision).toHaveBeenCalledTimes(1);
+      expect(publishedSpy).toHaveBeenCalledTimes(1);
+
+      // Advance >26s past old 20s limit, simulate background pixel shift forcing another Vision trigger with AI rewording & speaker delta
+      vi.advanceTimersByTime(26_000);
+      await service.translateCurrentScreen(true);
+
+      // Same uninterrupted English sentence MUST NEVER trigger duplicate voice!
+      expect(publishedSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

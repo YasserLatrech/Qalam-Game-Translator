@@ -7,7 +7,9 @@ import {
 import {
   extractProperNamesFromDialogue,
   isLikelySpeakerNameplate,
+  polishArabicGameTranslation,
   repairOcrPunctuationAndSpacing,
+  rewriteEnglishGameIdiomsForTranslation,
   transliterateLatinNameToArabic
 } from '../src/domain/dialogueTextNormalizer';
 import { prepareArabicSpeechText } from '../src/infrastructure/tts/arabicNeuralTts';
@@ -88,5 +90,25 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
       false
     );
     expect(spoken).toBe('اضغط على لصدّ الهجوم يا جيرالت!');
+  });
+
+  it('extracts Star Rail character nameplates (March 7th), filters corner UI, and normalizes English game idioms', () => {
+    const starRailDialogue = extractCleanGameDialogue(
+      'Auto | Hide | Skip\nUID: 701234567\nMarch 7th\nTrailblazer, watch out! Don\'t sweat it.\nTap anywhere to continue',
+      'en-US',
+      false
+    );
+    expect(starRailDialogue.speakerHint).toBe('March 7th');
+    expect(starRailDialogue.bodyText).toBe("Trailblazer, watch out! Don't sweat it.");
+    expect(transliterateLatinNameToArabic('March 7th')).toBe('مارتش سيفنث');
+
+    const rewritten = rewriteEnglishGameIdiomsForTranslation(
+      "Don't sweat it. We've got your back, partner."
+    );
+    expect(rewritten.toLowerCase()).toContain('do not worry');
+    expect(rewritten.toLowerCase()).toContain('we will protect you');
+    expect(polishArabicGameTranslation('لا تتعرق. حصلنا على ظهرك، شريك.')).toBe(
+      'لا تقلق. نحن نحميك، يا رفيقي.'
+    );
   });
 });

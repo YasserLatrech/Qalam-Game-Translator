@@ -68,8 +68,9 @@ let systemTray: Tray | null = null;
 let watchTimer: NodeJS.Timeout | null = null;
 let idleTicks = 0;
 let speechSeq = 0;
-const VOICE_REPEAT_SUPPRESS_MS = 20_000;
+const VOICE_REPEAT_SUPPRESS_MS = 60_000;
 let lastSpokenArabicCanon = '';
+let lastSpokenArabicRaw = '';
 let lastSpokenVoiceId = '';
 let lastSpokenAt = 0;
 let lastSpokenUtteranceId = '';
@@ -77,9 +78,33 @@ let lastTraySignature = '';
 
 function resetSpokenSpeechMemory(): void {
   lastSpokenArabicCanon = '';
+  lastSpokenArabicRaw = '';
   lastSpokenVoiceId = '';
   lastSpokenAt = 0;
   lastSpokenUtteranceId = '';
+}
+
+function haveHighWordOverlap(a: string, b: string): boolean {
+  const tokensA = a
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const tokensB = b
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  if (tokensA.length < 3 || tokensB.length < 3) {
+    return false;
+  }
+  const setB = new Set(tokensB);
+  let shared = 0;
+  for (const w of tokensA) {
+    if (setB.has(w)) shared += 1;
+  }
+  const overlapRatio = (2 * shared) / (tokensA.length + tokensB.length);
+  return overlapRatio >= 0.84;
 }
 
 /**
@@ -139,9 +164,10 @@ async function speakArabicLine(
     !isPreview &&
     ((utteranceId && utteranceId === lastSpokenUtteranceId) ||
       (canonSpeech.length > 0 &&
-        canonSpeech === lastSpokenArabicCanon &&
         settings.voice.voiceId === lastSpokenVoiceId &&
-        Date.now() - lastSpokenAt <= VOICE_REPEAT_SUPPRESS_MS))
+        Date.now() - lastSpokenAt <= VOICE_REPEAT_SUPPRESS_MS &&
+        (canonSpeech === lastSpokenArabicCanon ||
+          haveHighWordOverlap(cleaned, lastSpokenArabicRaw))))
   ) {
     return false;
   }
@@ -174,6 +200,7 @@ async function speakArabicLine(
       return false;
     }
     lastSpokenArabicCanon = canonSpeech;
+    lastSpokenArabicRaw = cleaned;
     lastSpokenVoiceId = settings.voice.voiceId;
     lastSpokenAt = Date.now();
     lastSpokenUtteranceId = utteranceId;

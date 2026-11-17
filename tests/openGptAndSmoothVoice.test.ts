@@ -6,6 +6,7 @@ import { parseAiStructuredResponse } from '../src/domain/arabicFormatter';
 import { isInvalidOrHallucinatedVisionOutput } from '../src/domain/dialogueExtractor';
 import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
+import { resolveRuntimeOpenKeys } from '../src/infrastructure/providers/openKeysResolver';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
 import {
   ArabicNeuralTts,
@@ -656,5 +657,112 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     expect(groqAudio?.mimeType).toBe('audio/wav');
     expect(calls.some((c) => c.includes('api.groq.com/openai/v1/audio/speech'))).toBe(true);
     tts.dispose();
+  });
+
+  it('ignores bogus short OS env GEMINI_API_KEY, fast-cools invalid Gemini 400 + OpenRouter daily-limit 429, and avoids Pollinations 402 storms', async () => {
+    const prevGem = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'short-invalid-20char';
+    try {
+      expect(resolveRuntimeOpenKeys(DEFAULT_APP_SETTINGS).geminiKey).toBe('');
+      process.env.GEMINI_API_KEY = 'AIzaSyFakeValidFormatKey123456789012345';
+      expect(resolveRuntimeOpenKeys(DEFAULT_APP_SETTINGS).geminiKey).toBe(
+        'AIzaSyFakeValidFormatKey123456789012345'
+      );
+    } finally {
+      if (prevGem === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevGem;
+      }
+    }
+
+    const hitUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      hitUrls.push(urlStr);
+
+      if (urlStr.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({ error: { code: 400, message: 'API key not valid' } }),
+          { status: 400 }
+        );
+      }
+      if (urlStr.includes('openrouter.ai')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+        const isFree =
+          body.model === 'openrouter/free' || String(body.model ?? '').includes(':free');
+        if (!isFree) {
+          return new Response(
+            JSON.stringify({ error: { code: 402, message: 'Insufficient credits' } }),
+            { status: 402 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'Rate limit exceeded: free-models-per-day'
+            }
+          }),
+          { status: 429 }
+        );
+      }
+      if (urlStr.includes('pollinations.ai')) {
+        return new Response(
+          JSON.stringify({
+            status: 402,
+            error: { code: 'FREE_LIMIT', message: 'Free limit reached. Retry after 40s.' }
+          }),
+          { status: 402 }
+        );
+      }
+      return new Response('', { status: 500 });
+    });
+
+    const fallbackSpy = vi.fn(async () => ({
+      hasDialogue: true,
+      kind: 'dialogue' as const,
+      speaker: null,
+      speakerOriginal: null,
+      arabic: 'لا تقلق، سنحميك.',
+      choices: [],
+      original: "Don't sweat it, we got your back."
+    }));
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: 'sk-or-v1-exhausted-daily-key-0001',
+        geminiKey: 'AIzaSyInvalidRuntimeKey1234567890123',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fallbackProvider: {
+        id: 'quick_free',
+        supportsVision: () => false,
+        isConfigured: () => true,
+        translateFromVision: vi.fn(),
+        translateFromText: fallbackSpy
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    await expect(
+      provider.translateFromVision('ZmFrZQ==', 'sys', DEFAULT_APP_SETTINGS, 'image/jpeg')
+    ).rejects.toThrow();
+
+    // Dead Gemini (400) + exhausted OpenRouter free-models-per-day -> supportsVision flips false immediately!
+    expect(provider.supportsVision(DEFAULT_APP_SETTINGS)).toBe(false);
+
+    // Call 1 in text mode hits OpenRouter once? Actually daily cooldown already active -> hits Pollinations once (402) then fallback!
+    const hitCountBefore = hitUrls.length;
+    await provider.translateFromText('Line 1', 'sys', DEFAULT_APP_SETTINGS);
+    expect(hitUrls.length - hitCountBefore).toBe(1); // Only Pollinations tried once, skipped dead OpenRouter!
+
+    // Call 2 within 42s Pollinations cooldown + OpenRouter cooldown makes ZERO network stalls!
+    const hitCountAfter = hitUrls.length;
+    await provider.translateFromText('Line 2', 'sys', DEFAULT_APP_SETTINGS);
+    expect(hitUrls.length - hitCountAfter).toBe(0);
+    expect(fallbackSpy).toHaveBeenCalledTimes(2);
   });
 });

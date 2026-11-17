@@ -84,6 +84,25 @@ function lookupVaultKey(aliases: string[]): string {
   return '';
 }
 
+function isPlausibleExternalKey(
+  provider: 'openai' | 'openrouter' | 'gemini' | 'groq' | 'deepseek',
+  rawValue: string | undefined
+): string {
+  const val = rawValue?.trim() ?? '';
+  if (!val) return '';
+  switch (provider) {
+    case 'gemini':
+      return /^AIza[A-Za-z0-9_-]{25,}$/.test(val) ? val : '';
+    case 'openrouter':
+      return /^sk-or-/i.test(val) && val.length >= 24 ? val : '';
+    case 'groq':
+      return /^gsk_/i.test(val) && val.length >= 24 ? val : '';
+    case 'openai':
+    case 'deepseek':
+      return /^sk-/i.test(val) && val.length >= 24 ? val : '';
+  }
+}
+
 /**
  * Resolves available Open Keys dynamically at runtime without persisting external
  * vault or environment secrets into Qalam's `qalam-settings.json` file.
@@ -93,28 +112,28 @@ export function resolveRuntimeOpenKeys(settings: AppSettings): ResolvedOpenKeys 
 
   const openaiKey =
     creds.openaiApiKey.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    lookupVaultKey(['openai', 'openai_api_key']);
+    isPlausibleExternalKey('openai', process.env.OPENAI_API_KEY) ||
+    isPlausibleExternalKey('openai', lookupVaultKey(['openai', 'openai_api_key']));
 
   const openrouterKey =
     creds.openrouterApiKey.trim() ||
-    process.env.OPENROUTER_API_KEY?.trim() ||
-    lookupVaultKey(['openrouter', 'openrouter_api_key']);
+    isPlausibleExternalKey('openrouter', process.env.OPENROUTER_API_KEY) ||
+    isPlausibleExternalKey('openrouter', lookupVaultKey(['openrouter', 'openrouter_api_key']));
 
   const geminiKey =
     creds.geminiApiKey.trim() ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    lookupVaultKey(['gemini', 'gemini_api_key']);
+    isPlausibleExternalKey('gemini', process.env.GEMINI_API_KEY) ||
+    isPlausibleExternalKey('gemini', lookupVaultKey(['gemini', 'gemini_api_key']));
 
   const groqKey =
     creds.groqApiKey.trim() ||
-    process.env.GROQ_API_KEY?.trim() ||
-    lookupVaultKey(['groq', 'groq_api_key']);
+    isPlausibleExternalKey('groq', process.env.GROQ_API_KEY) ||
+    isPlausibleExternalKey('groq', lookupVaultKey(['groq', 'groq_api_key']));
 
   const deepseekKey =
     creds.deepseekApiKey.trim() ||
-    process.env.DEEPSEEK_API_KEY?.trim() ||
-    lookupVaultKey(['deepseek', 'deepseek_api_key']);
+    isPlausibleExternalKey('deepseek', process.env.DEEPSEEK_API_KEY) ||
+    isPlausibleExternalKey('deepseek', lookupVaultKey(['deepseek', 'deepseek_api_key']));
 
   return {
     openaiKey,
