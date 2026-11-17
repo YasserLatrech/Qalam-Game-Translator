@@ -58,4 +58,20 @@ describe('ArabicSubtitleFormatter', () => {
     expect(fallbackParsed.hasDialogue).toBe(true);
     expect(fallbackParsed.arabic).toBe('توقف مكانك ولا تتحرك!');
   });
+
+  it('keeps multi-word Latin phrases in a single LRI span, handles punctuation after quotes/names, and rejects leaked JSON wrappers', () => {
+    const formatted = formatArabicSubtitle('هل شاهدت "Astral Express"? اذهب إلى محطة Lady Evelyn; الآن.');
+    expect(formatted).toContain('"\u2066Astral Express\u2069"؟');
+    expect(formatted).toContain('\u2066Lady Evelyn\u2069؛');
+    expect(formatArabicSubtitle('"استمع عن كثب," همست.')).toBe('\u2067"استمع عن كثب،" همست.\u2069');
+
+    const malformedWithInnerQuotes =
+      '{"hasDialogue":true,"kind":"dialogue","speaker":null,"speakerOriginal":null,"arabic":"قالت: "ابقَ هنا" ثم رحلت.","original":"She said: \\"Stay here\\" and left."}';
+    const recovered = parseAiStructuredResponse(malformedWithInnerQuotes);
+    expect(recovered.hasDialogue).toBe(true);
+    expect(recovered.arabic).toContain('ابقَ هنا');
+
+    const leakedJsonText = 'Here is the JSON:\n{"hasDialogue":true,"arabic":"غير مكتمل';
+    expect(parseAiStructuredResponse(leakedJsonText).hasDialogue).toBe(false);
+  });
 });

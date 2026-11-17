@@ -71,27 +71,29 @@ export function normalizeArabicPunctuation(input: string): string {
   out = out.replace(/(?:\.\s+){2,}\./g, '...');
   out = out.replace(/\.{4,}/g, '...');
 
-  // Remove stray spaces BEFORE punctuation marks (including periods and ellipses) in Arabic text
-  out = out.replace(/([\u0600-\u06FF])\s+(\.{3}|[.,،;؛?؟!:])/g, '$1$2');
+  // Remove stray spaces BEFORE punctuation marks (including after closing quotes/parens)
+  out = out.replace(/([\u0600-\u06FF"”»)\]])\s+(\.{3}|[.,،;؛?؟!:])/g, '$1$2');
 
   // Convert ANY non-numeric Latin comma in an Arabic line into Arabic comma '،'
-  // Leaves numbers like 1,250 untouched because both sides are digits
   out = out.replace(/(?<!\d),(?!\d)/g, '،');
-  out = out.replace(/([\u0600-\u06FF]);/g, '$1؛');
-  out = out.replace(/([\u0600-\u06FF])\?/g, '$1؟');
+  out = out.replace(/([\u0600-\u06FFA-Za-z0-9"”’»)\]])\s*;/g, '$1؛');
+  out = out.replace(/([\u0600-\u06FFA-Za-z0-9"”’»)\]])\s*\?/g, '$1؟');
 
-  // Ensure a clean single space AFTER Arabic comma, semicolon, ellipsis, period, !, or ؟
-  // when immediately followed by an Arabic word
-  out = out.replace(/(\.{3}|[،؛.!؟:])([\u0600-\u06FF])/g, '$1 $2');
+  // Clean stray internal spacing inside parentheses and quotation marks
+  out = out.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+  out = out.replace(/«\s+/g, '«').replace(/\s+»/g, '»');
+
+  // Ensure a clean single space AFTER Arabic punctuation before an Arabic word, opening quote/paren, or colon-quote
+  out = out.replace(/(\.{3}|[،؛.!؟:])([\u0600-\u06FF«(])/g, '$1 $2');
+  out = out.replace(/:\s*"/g, ': "');
 
   return out.replace(/[ \t]{2,}/g, ' ').trim();
 }
 
 /**
- * Isolates embedded game button prompts ([RB], [L1], (Lv. 12), +250 HP, XP)
- * inside Unicode Left-To-Right Isolates (U+2066 ... U+2069) so brackets and signs
- * never mirror or scramble inside an RTL Arabic line, WITHOUT swallowing trailing
- * sentence periods or commas.
+ * Isolates embedded game button prompts ([RB], [L1], (Lv. 12), +250 HP) and
+ * multi-word Latin titles ("Astral Express") inside a single Unicode LRI...PDI island
+ * so multi-word English phrases never invert order inside RTL Arabic lines.
  */
 export function isolateEmbeddedLatinTokens(input: string): string {
   if (!ARABIC_CHAR_REGEX.test(input)) {
@@ -99,7 +101,7 @@ export function isolateEmbeddedLatinTokens(input: string): string {
   }
 
   const tokenPattern =
-    /(\[[A-Za-z0-9+_/\-\s]+\]|\([A-Za-z0-9+_.,/\-\s]+\)|[+-]?\d[\d,.]*\s*[A-Za-z%]+|[A-Za-z](?:[A-Za-z0-9_+.:/-]*[A-Za-z0-9_+%])?)/g;
+    /(\[[A-Za-z0-9+_/\-\s]+\]|\([A-Za-z0-9+_.,/\-\s]+\)|[+-]?\d[\d,.]*\s*[A-Za-z%]+|[A-Za-z](?:[A-Za-z0-9_+.:'’/-]*[A-Za-z0-9_+%])?(?:[ \t]+[A-Za-z0-9](?:[A-Za-z0-9_+.:'’/-]*[A-Za-z0-9_+%])?)*)/g;
 
   const isolated = input.replace(tokenPattern, (match) => `${LRI}${match}${PDI}`);
   return `${RLI}${isolated}${PDI}`;
@@ -281,6 +283,15 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
     }
 
     const extractJsonStrField = (field: string): string => {
+      // Match strictly up to the closing delimiter before the next JSON key/brace so unescaped inner dialogue quotes survive
+      const delimitedRx = new RegExp(
+        `"${field}"\\s*:\\s*"([\\s\\S]*?)"\\s*(?=,\\s*"(?:hasDialogue|kind|speaker|speakerOriginal|arabic|arabicSpoken|choices|original)"\\s*:|\\}\\s*$)`,
+        's'
+      );
+      const dm = candidate.match(delimitedRx);
+      if (dm) {
+        return dm[1].replace(/\\"/g, '"').replace(/\\n/g, '\n');
+      }
       const rx = new RegExp(`"${field}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 's');
       const m = candidate.match(rx);
       if (!m) return '';
@@ -322,9 +333,13 @@ export function parseAiStructuredResponse(rawText: string): AiStructuredPayload 
     };
   }
 
-  // Plain text fallback (never treat broken JSON fragments or refusal prose as subtitles)
+  // Plain text fallback (never leak partial/broken JSON syntax as game subtitles)
   const cleanedPlain = cleanMarkdownAndQuotes(withoutThinking);
-  if (!cleanedPlain || /^[{[\]"`]/.test(cleanedPlain)) {
+  if (
+    !cleanedPlain ||
+    /^[{[\]"`]/.test(cleanedPlain) ||
+    /"(?:hasDialogue|arabic|speakerOriginal|choices)"\s*:/.test(cleanedPlain)
+  ) {
     return {
       hasDialogue: false,
       kind: 'dialogue',

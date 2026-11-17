@@ -261,7 +261,8 @@ export class QuickFreeProvider implements AiTranslatorPort {
   }
 
   private async translateSingleSegment(text: string, settings: AppSettings): Promise<string> {
-    const repaired = repairOcrPunctuationAndSpacing(text);
+    const repaired = repairOcrPunctuationAndSpacing(text)
+      .replace(/([A-Za-zÀ-ÿ,"'”])—([A-Za-zÀ-ÿ"“])/g, '$1 — $2');
     if (!repaired) return '';
 
     const { masked: tokenMasked, protectedTokens } = this.maskTokensAndGlossary(
@@ -345,7 +346,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
       );
     }
 
-    translated = translated.replace(/⟦\s*(\d+)\s*⟧/g, (_, numStr: string) => {
+    translated = translated.replace(/[⟦【《]\s*(\d+)\s*[⟧】》]/g, (_, numStr: string) => {
       return protectedTokens[Number.parseInt(numStr, 10)] ?? '';
     });
 

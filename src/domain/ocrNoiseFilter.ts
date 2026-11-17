@@ -86,8 +86,7 @@ const HUD_NOISE_PATTERNS: ReadonlyArray<RegExp> = [
   /^\d{1,2}:\d{2}(?:\s*(?:AM|PM))?$/i,
   /^\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}$/,
   /^(?:ENG|ARA|FRA|JPN|CHN|KOR|USB|Wi-Fi)$/i,
-  /^(?:Type here to search|Search Windows|Ask me anything|Search the web)/i,
-  /^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/
+  /^(?:Type here to search|Search Windows|Ask me anything|Search the web)/i
 ];
 
 function isIconGlyphArtifactToken(token: string): boolean {
@@ -95,9 +94,22 @@ function isIconGlyphArtifactToken(token: string): boolean {
   return (
     /^[A-Za-z0-9]{0,3}[:;=][\-_+<>\\/|]{1,2}[A-Za-z0-9]{0,4}$/.test(token) ||
     /^[\\/|~_*^]{1,3}[A-Za-z0-9]{0,2}$/.test(token) ||
-    /^[-+*=<>|\\\/~^]{1,2}[A-Za-z0-9]{1,3}$/.test(token) ||
+    // Never classify literary dashed interjections (`-No.`, `-Why?`, `-I`) as HUD artifacts
+    /^[+=<>|\\\/~^]{1,2}[A-Za-z0-9]{1,3}$/.test(token) ||
+    /^-[A-Z0-9]{2,3}$/.test(token) ||
     /^[A-Za-z0-9]:$/.test(token)
   );
+}
+
+function isPureStrokeHallucination(text: string): boolean {
+  if (!/^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(text)) {
+    return false;
+  }
+  // Preserve genuine English lines/contractions like `"I..."` or `"I'll..."` or `"Ill."`
+  if (/(?:\bI(?:'(?:ll|m|d|ve))?[.!?…]+|^["'“]?(?:Ill|Lo|Oil)[.!?…]?["'”]?$)/i.test(text.trim())) {
+    return false;
+  }
+  return true;
 }
 
 /** Splits non-button words while counting taskbar/HUD OCR icon-glyph artifact tokens. */
@@ -115,9 +127,11 @@ export function splitCleanWordsAndIconArtifacts(text: string): {
       artifactCount += 1;
       continue;
     }
-    const stripped = tok.replace(/^[("'“‘]+|[)"'”’.,!?;:…]+$/g, '');
+    const stripped = tok.replace(/^[("'“‘«—–\-]+|[)"'”’»—–\-.,!?;:…]+$/g, '');
     if (/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’\-]*$/.test(stripped) && stripped.length >= 2) {
       cleanWords.push(stripped.toLowerCase());
+    } else if (/^["'“‘«]?I(?:'(?:ll|m|d|ve))?[)"'”’».,!?…—–]*$/.test(tok)) {
+      cleanWords.push(stripped.toLowerCase() || 'i');
     }
   }
 
@@ -159,7 +173,7 @@ export function isHudTelemetryNoiseLine(
     return true;
   }
 
-  if (HUD_NOISE_PATTERNS.some((rx) => rx.test(trimmed))) {
+  if (isPureStrokeHallucination(trimmed) || HUD_NOISE_PATTERNS.some((rx) => rx.test(trimmed))) {
     return true;
   }
 
@@ -168,14 +182,14 @@ export function isHudTelemetryNoiseLine(
   if (
     cleanWords.length >= 1 &&
     cleanWords.length <= 4 &&
-    !/[!?…]$/.test(trimmed) &&
+    !/[!?…—]["'”’»)\]]*$/.test(trimmed) &&
     cleanWords.every((w) => STANDALONE_UI_LABELS.has(w))
   ) {
     return true;
   }
 
   const letterCount = trimmed.match(LATIN_LETTER_RX)?.length ?? 0;
-  return letterCount < 2 || !REAL_WORD_RX.test(trimmed);
+  return cleanWords.length === 0 && (letterCount < 2 || !REAL_WORD_RX.test(trimmed));
 }
 
 /**
@@ -190,7 +204,7 @@ export function hasReadableDialogueText(extracted: {
     return true;
   }
   const body = extracted.bodyText.trim();
-  if (!body || /^[ilI|!1oO0.,\-_*~`'"\/\\:;()+=\s]+$/.test(body)) {
+  if (!body || isPureStrokeHallucination(body)) {
     return false;
   }
 
@@ -202,9 +216,9 @@ export function hasReadableDialogueText(extracted: {
     return false;
   }
   if (!extracted.speakerHint && cleanWords.length === 1) {
-    if (STANDALONE_UI_LABELS.has(cleanWords[0]) || !/[.!?…]$/.test(body)) {
+    if (STANDALONE_UI_LABELS.has(cleanWords[0]) || !/[.!?…—]["'”’»)\]]*$/.test(body)) {
       return false;
     }
   }
-  return REAL_WORD_RX.test(body);
+  return REAL_WORD_RX.test(body) || cleanWords.length >= 1;
 }

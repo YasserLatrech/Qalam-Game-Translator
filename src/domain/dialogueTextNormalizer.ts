@@ -33,10 +33,11 @@ export function repairOcrPunctuationAndSpacing(raw: string): string {
     .replace(/\s+([,;:!?])/g, '$1')
     .replace(/([^\s.])\s+\.(?!\.)/g, '$1.')
     .replace(/([A-Za-zÀ-ÿ0-9'"])\s+\.\.\./g, '$1...')
-    .replace(/\.\.\.([A-Za-zÀ-ÿ"'])/g, '... $1')
-    .replace(/([A-Za-zÀ-ÿ'"\]\)])\s*,\s*([A-Za-zÀ-ÿ"'])/g, '$1, $2')
-    .replace(/([!?;])([A-Za-zÀ-ÿ0-9"'])/g, '$1 $2')
-    .replace(/([A-Za-zÀ-ÿ]):([A-Za-zÀ-ÿ"'])/g, '$1: $2')
+    // Never insert a space before closing quotes/brackets after punctuation or ellipses!
+    .replace(/\.\.\.([A-Za-zÀ-ÿ(\[])/g, '... $1')
+    .replace(/([A-Za-zÀ-ÿ'"\]\)])\s*,\s*([A-Za-zÀ-ÿ(\[])/g, '$1, $2')
+    .replace(/([!?;])([A-Za-zÀ-ÿ0-9(\[])/g, '$1 $2')
+    .replace(/([A-Za-zÀ-ÿ]):([A-Za-zÀ-ÿ(\[])/g, '$1: $2')
     .replace(
       /\b([A-Za-zÀ-ÿ]{2,})\.([A-Za-zÀ-ÿ]{2,})/g,
       (full, left: string, right: string) => {

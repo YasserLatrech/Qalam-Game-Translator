@@ -185,14 +185,13 @@ export function transliterateLatinNameToArabic(fullName: string): string {
   const fullOverride = EXACT_PHONETIC_OVERRIDES[trimmedFull.toLowerCase()];
   if (fullOverride) return fullOverride;
 
-  return trimmedFull
-    .split(/\s+/)
-    .filter(Boolean)
+  const parts = trimmedFull.split(/\s+/).filter(Boolean);
+  return parts
     .map((part, idx) => {
       const cleanTitle = part.replace(/\.$/, '').toLowerCase();
       if (idx === 0 && TITLE_PREFIX_ARABIC[cleanTitle]) return TITLE_PREFIX_ARABIC[cleanTitle];
       if (/^(?:of|de|van|von)$/i.test(part)) return 'من';
-      if (/^[IVX]+$/.test(part)) return part;
+      if (idx > 0 && idx === parts.length - 1 && /^[IVX]{1,4}$/.test(part)) return part;
       return transliterateSingleWord(part);
     })
     .filter(Boolean)

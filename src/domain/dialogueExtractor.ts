@@ -77,6 +77,30 @@ export function buildCompletenessSignature(extracted: ExtractedGameDialogue): st
     .toLowerCase();
 }
 
+const CLAUSE_BEFORE_COLON_STOPWORDS =
+  /\b(?:is|am|are|was|were|be|been|have|has|had|do|did|does|will|would|can|could|should|may|might|must|why|what|when|where|who|whom|whose|which|how|this|that|these|those|here|there|only|just|all|every|each|some|any|one|two|three|remember|know|knew|say|said|told|mean|means|note|rule|truth|fact|problem|reason|plan|hint|tip|warning|answer|question|step|part|listen|wait)\b/i;
+
+function isValidUnbracketedColonSpeaker(prefix: string, bodyRest: string): boolean {
+  const trimmed = prefix.trim();
+  if (trimmed.length < 2 || trimmed.length > 26 || bodyRest.length === 0) {
+    return false;
+  }
+  if (/^\d+$/.test(trimmed) || /(?:[.]{2,}|[,!?;—"“”'()])/.test(trimmed)) {
+    return false;
+  }
+  if (/\.(?!\s|$)/.test(trimmed)) {
+    return false;
+  }
+  if (CLAUSE_BEFORE_COLON_STOPWORDS.test(trimmed)) {
+    return false;
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length > 3) {
+    return false;
+  }
+  return isLikelySpeakerNameplate(trimmed, bodyRest);
+}
+
 /**
  * Extracts speaker, dialogue body, and numbered choices from OCR output while isolating
  * the lower subtitle band when capturing full-screen frames without a manual region.
@@ -141,15 +165,18 @@ export function extractCleanGameDialogue(
   const bracketColonMatch = narrativeLines[0].match(
     /^\[([A-Za-zÀ-ÿ0-9 .'_’-]{2,26})\]:\s*(.*)$/
   );
-  const colonMatch =
+  const rawColonMatch =
     bracketColonMatch ?? narrativeLines[0].match(/^([A-Za-zÀ-ÿ0-9 .'_’-]{2,28}):\s*(.*)$/);
-  if (colonMatch) {
-    const speaker = colonMatch[1].trim();
-    const restFirstLine = colonMatch[2].trim();
+  if (rawColonMatch) {
+    const speaker = rawColonMatch[1].trim();
+    const restFirstLine = rawColonMatch[2].trim();
     const remaining = joinDialogueLinesCleanly(
       [restFirstLine, ...narrativeLines.slice(1)].filter(Boolean)
     );
-    if (remaining.length > 0 || choicesHint.length > 0) {
+    const isValidSpeaker =
+      bracketColonMatch !== null ||
+      (remaining.length > 0 && isValidUnbracketedColonSpeaker(speaker, remaining));
+    if (isValidSpeaker && (remaining.length > 0 || choicesHint.length > 0)) {
       return { speakerHint: speaker, bodyText: remaining, choicesHint };
     }
   }

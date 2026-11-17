@@ -129,4 +129,34 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
       polishArabicGameTranslation('قلتلك قبل كده خليك مستعد، استنى عشان نبدأ دلوقتي!')
     ).toBe('قلت لك من قبل كن مستعد، انتظر لكي نبدأ الآن!');
   });
+
+  it('preserves literary punctuation (colons mid-sentence, quotes, em-dashes, and short dashed/quoted lines) without breaking sentences', () => {
+    const colonSentence = extractCleanGameDialogue(
+      'All I know is this: "Listen closely," she whispered—never look back!',
+      'en-US',
+      false
+    );
+    expect(colonSentence.speakerHint).toBeNull();
+    expect(colonSentence.bodyText).toBe(
+      'All I know is this: "Listen closely," she whispered—never look back!'
+    );
+
+    const onlyProblem = extractCleanGameDialogue(
+      'Only one problem: the bridge has already collapsed.',
+      'en-US',
+      false
+    );
+    expect(onlyProblem.speakerHint).toBeNull();
+
+    // Closing quotes must never get a stray space injected after commas/punctuation
+    expect(
+      repairOcrPunctuationAndSpacing('"Listen to me carefully," she whispered, "we leave at dawn."')
+    ).toBe('"Listen to me carefully," she whispered, "we leave at dawn."');
+
+    // Short literary lines with dashes, quotes, or trailing I... must not be deleted as HUD noise
+    for (const line of ['-Why?', 'Wait—', '"Stop!"', '"I..."']) {
+      const ext = extractCleanGameDialogue(line, 'en-US', false);
+      expect(ext.bodyText).toBe(line);
+    }
+  });
 });
