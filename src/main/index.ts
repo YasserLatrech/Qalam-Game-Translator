@@ -10,10 +10,7 @@ import { WindowsNativeOcr } from '../infrastructure/ocr/windowsNativeOcr';
 import { GeminiProvider } from '../infrastructure/providers/geminiProvider';
 import { createStandardOpenAiCompatProviders } from '../infrastructure/providers/openaiCompatProvider';
 import { OpenGptProvider } from '../infrastructure/providers/openGptProvider';
-import {
-  describeOpenGptStatus,
-  resolveRuntimeOpenKeys
-} from '../infrastructure/providers/openKeysResolver';
+import { resolveRuntimeOpenKeys } from '../infrastructure/providers/openKeysResolver';
 import { QuickFreeProvider } from '../infrastructure/providers/quickFreeProvider';
 import { JsonConfigStore } from '../infrastructure/storage/jsonConfigStore';
 import {
@@ -659,8 +656,9 @@ async function bootstrap(): Promise<void> {
   nativeOcr.setPhysicalRegionResolver((r) => screenCapture!.getPhysicalCaptureBounds(r));
 
   const quickFree = new QuickFreeProvider();
+  const openGpt = new OpenGptProvider({ fallbackProvider: quickFree });
   const providers = [
-    new OpenGptProvider({ fallbackProvider: quickFree }),
+    openGpt,
     new GeminiProvider(),
     ...createStandardOpenAiCompatProviders(),
     quickFree
@@ -671,9 +669,17 @@ async function bootstrap(): Promise<void> {
     screenCapture,
     nativeOcr,
     providers,
-    describeOpenGptStatus
+    (s) => openGpt.getRuntimeStatus(s)
   );
   await service.initialize();
+  void openGpt
+    .warmLocalDiscovery(service.getSettings())
+    .then(() => {
+      if (service) {
+        windowManager?.sendToDeck('qalam:snapshot-updated', service.getSnapshot());
+      }
+    })
+    .catch(() => undefined);
 
   windowManager = new WindowManager(
     preloadPath,

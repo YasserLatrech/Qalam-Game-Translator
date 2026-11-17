@@ -165,7 +165,9 @@ export function isHudTelemetryNoiseLine(
   if (/^[\d\s.,:%/+\-x×|()[\]]+$/.test(trimmed)) return true;
   if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(trimmed)) return true;
   // Ignore UIDs, versions, waves/turns/combat meters, and JRPG/story-mode persistent dialogue HUD buttons
-  if (/^(?:UID|User\s*ID|Ver\.?|Version)\s*[:#]?\s*[A-Za-z0-9._-]{3,}$/i.test(trimmed)) return true;
+  if (/^(?:UID|User\s*ID|Ver\.?|Version)\s*[•·.,:#\-]*\s*[A-Za-z0-9._-]{3,}$/i.test(trimmed)) {
+    return true;
+  }
   if (
     /^(?:Wave|Cycle|Turn|Phase|Round|Stage|Floor|Score|EP|DP|ATK|DEF|SPD|CRIT)\s*[:#]?\s*\d[\d\s/%.,]*$/i.test(
       trimmed
@@ -240,6 +242,9 @@ export function hasReadableDialogueText(extracted: ExtractedGameDialogue): boole
   }
   const { cleanWords, artifactCount } = splitCleanWordsAndIconArtifacts(body);
   if (artifactCount > 0 && cleanWords.length < 3) {
+    return false;
+  }
+  if (cleanWords.length === 0 && !/[\u3040-\u30ff\u4e00-\u9faf]/.test(body)) {
     return false;
   }
   if (!extracted.speakerHint && cleanWords.length === 1) {

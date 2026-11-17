@@ -294,6 +294,9 @@ export class TranslationService {
 
     if (providerChanged || credentialsChanged) {
       this.visionCooldownUntil = 0;
+      for (const p of this.providerMap.values()) {
+        p.resetCooldowns?.();
+      }
     }
 
     if (styleChanged || providerChanged || resolvedPatch.captureRegion !== undefined) {
@@ -907,7 +910,7 @@ export class TranslationService {
 
       const finalized = this.buildFinalTranslation(
         payload,
-        provider.id,
+        payload.isFallback ? 'quick_free' : provider.id,
         Date.now() - startedAt,
         previewDataUrlForResult
       );

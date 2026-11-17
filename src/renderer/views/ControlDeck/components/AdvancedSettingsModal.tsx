@@ -220,14 +220,20 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
                       <div className="provider-status-banner">
                         <span>
                           الحالة الحالية:{' '}
-                          <strong style={{ color: '#6EE7B7' }}>
+                          <strong
+                            style={{
+                              color:
+                                openGptStatus?.visionActive === false ? '#FBBF24' : '#6EE7B7'
+                            }}
+                          >
                             <bdi dir="auto">
                               {openGptStatus?.activeTierLabel ?? 'Open GPT نشط تلقائياً'}
                             </bdi>
                           </strong>
                         </span>
                         <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                          يكتشف مفاتيحك المفتوحة تلقائياً أو يعمل بدون إعداد
+                          {openGptStatus?.warningAr ??
+                            'يكتشف مفاتيحك المفتوحة أو Ollama المحلي تلقائياً للرؤية والترجمة'}
                         </span>
                       </div>
 

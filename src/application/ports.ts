@@ -51,6 +51,7 @@ export interface AiTranslatorPort {
   readonly id: AiProviderId;
   supportsVision(settings: AppSettings): boolean;
   isConfigured(settings: AppSettings): boolean;
+  resetCooldowns?(): void;
   translateFromVision(
     imageBase64: string,
     systemPrompt: string,

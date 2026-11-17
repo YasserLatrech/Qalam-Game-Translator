@@ -204,6 +204,9 @@ export interface OpenGptStatusInfo {
   activeTierLabel: string;
   hasOpenAiKey: boolean;
   hasOpenRouterKey: boolean;
+  visionActive?: boolean;
+  aiActive?: boolean;
+  warningAr?: string;
 }
 
 export interface RuntimeSnapshot {

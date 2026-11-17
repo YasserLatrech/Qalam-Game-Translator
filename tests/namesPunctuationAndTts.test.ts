@@ -111,8 +111,8 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
       'لا تقلق. نحن نحميك، يا رفيقي.'
     );
 
-    // Windows Taskbar Search + icon-glyph OCR garbage ("Search p:-CD" & spaced "Search p: -CD") must be completely ignored
-    const taskbarSearchNoise = extractCleanGameDialogue('Search p:-CD\n01:19\nENG', 'auto', false);
+    // Windows Taskbar Search + icon-glyph OCR garbage ("Search p:-CD" & "UID•. 701234567") must be completely ignored
+    const taskbarSearchNoise = extractCleanGameDialogue('Search p:-CD\n01:19\nENG\nUID•. 701234567', 'auto', false);
     expect(taskbarSearchNoise.bodyText).toBe('');
     const spacedSearchNoise = extractCleanGameDialogue('Start Search p: -CD', 'auto', false);
     expect(spacedSearchNoise.bodyText).toBe('');

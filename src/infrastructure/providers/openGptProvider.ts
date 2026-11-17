@@ -2,7 +2,7 @@ import { AppError, type AiTranslatorPort } from '../../application/ports';
 import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
 import { buildTextUserPrompt } from '../../domain/promptBuilder';
 import type { AiStructuredPayload } from '../../shared/schemas';
-import type { AppSettings } from '../../shared/types';
+import type { AppSettings, OpenGptStatusInfo } from '../../shared/types';
 import { modelSupportsVision } from './openaiCompatProvider';
 import {
   resolveRuntimeOpenKeys,
@@ -66,11 +66,231 @@ export class OpenGptProvider implements AiTranslatorPort {
   private invalidOpenRouterKey = '';
   private openrouterInvalidUntil = 0;
   private pollinationsCooldownUntil = 0;
+  private ollamaCheckedAt = 0;
+  private ollamaCheckedUrl = '';
+  private ollamaVisionModel = '';
+  private ollamaTextModel = '';
 
   constructor(options: OpenGptProviderOptions = {}) {
     this.keyResolver = options.keyResolver ?? resolveRuntimeOpenKeys;
     this.fallbackProvider = options.fallbackProvider ?? new QuickFreeProvider();
     this.fetchFn = options.fetchImpl ?? fetch;
+  }
+
+  public resetCooldowns(): void {
+    this.paidOpenRouterCooldownUntil = 0;
+    this.gemma4FreeCooldownUntil = 0;
+    this.openrouterFreeDailyCooldownUntil = 0;
+    this.invalidGeminiKey = '';
+    this.geminiInvalidUntil = 0;
+    this.invalidOpenAiKey = '';
+    this.openaiInvalidUntil = 0;
+    this.invalidGroqKey = '';
+    this.groqInvalidUntil = 0;
+    this.invalidOpenRouterKey = '';
+    this.openrouterInvalidUntil = 0;
+    this.pollinationsCooldownUntil = 0;
+    this.ollamaCheckedAt = 0;
+  }
+
+  public async warmLocalDiscovery(settings: AppSettings): Promise<void> {
+    if (this.fetchFn !== fetch) {
+      return;
+    }
+    const keys = this.keyResolver(settings);
+    const orKey = keys.openrouterKey;
+    const baseUrl = (settings.credentials.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(
+      /\/+$/,
+      ''
+    );
+    if (
+      this.ollamaCheckedUrl === baseUrl &&
+      Date.now() - this.ollamaCheckedAt < 60_000
+    ) {
+      return;
+    }
+
+    this.ollamaCheckedUrl = baseUrl;
+    this.ollamaCheckedAt = Date.now();
+    await Promise.all([
+      (async () => {
+        try {
+          const res = await this.fetchFn(`${baseUrl}/api/tags`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(280)
+          });
+          if (!res.ok) {
+            this.ollamaVisionModel = '';
+            this.ollamaTextModel = '';
+            return;
+          }
+          const data = (await res.json()) as { models?: Array<{ name?: string }> };
+          const names = (data.models ?? [])
+            .map((m) => String(m.name ?? '').trim())
+            .filter(Boolean);
+          const preferred = settings.credentials.ollamaModel.trim();
+          const ordered = preferred
+            ? [preferred, ...names.filter((n) => n !== preferred)]
+            : names;
+          this.ollamaVisionModel = ordered.find((n) => modelSupportsVision('ollama', n)) ?? '';
+          this.ollamaTextModel = ordered[0] ?? '';
+        } catch {
+          this.ollamaVisionModel = '';
+          this.ollamaTextModel = '';
+        }
+      })(),
+      (async () => {
+        if (!orKey || !this.hasActiveOpenRouter(keys)) return;
+        try {
+          const keyRes = await this.fetchFn('https://openrouter.ai/api/v1/key', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${orKey}` },
+            signal: AbortSignal.timeout(1800)
+          });
+          if (keyRes.status === 401 || keyRes.status === 403) {
+            this.invalidOpenRouterKey = orKey;
+            this.openrouterInvalidUntil = Date.now() + 30 * 60_000;
+            return;
+          }
+          if (!keyRes.ok) return;
+          const payload = (await keyRes.json()) as {
+            data?: {
+              is_free_tier?: boolean;
+              free_model_daily_requests?: { remaining?: number };
+            };
+          };
+          if (
+            payload.data?.is_free_tier &&
+            payload.data?.free_model_daily_requests?.remaining === 0
+          ) {
+            this.paidOpenRouterCooldownUntil = Date.now() + 5 * 60_000;
+            this.openrouterFreeDailyCooldownUntil = Date.now() + 10 * 60_000;
+          }
+        } catch {
+          // Ignore transient network check errors
+        }
+      })()
+    ]);
+  }
+
+  public getRuntimeStatus(settings: AppSettings): OpenGptStatusInfo {
+    const keys = this.keyResolver(settings);
+    const hasOpenAiKey = this.hasActiveOpenAi(keys);
+    const hasOpenRouterKey = this.hasActiveOpenRouter(keys);
+    const groqModel =
+      settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+    const hasGroqVision = this.hasActiveGroq(keys) && modelSupportsVision('groq', groqModel);
+
+    if (hasOpenAiKey) {
+      const model = settings.credentials.openaiModel.trim() || 'gpt-4.1-mini';
+      return {
+        activeTierLabel: `OpenAI Vision (${model})`,
+        hasOpenAiKey: true,
+        hasOpenRouterKey,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+
+    if (this.hasActiveGemini(keys)) {
+      const model = settings.credentials.geminiModel.trim() || 'gemini-2.5-flash';
+      return {
+        activeTierLabel: `Gemini Vision (${model})`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+
+    const orDailyExhausted = Date.now() < this.openrouterFreeDailyCooldownUntil;
+    const orPaidCooling = Date.now() < this.paidOpenRouterCooldownUntil;
+    if (hasOpenRouterKey && !(orPaidCooling && orDailyExhausted)) {
+      if (orPaidCooling) {
+        return {
+          activeTierLabel: 'OpenRouter Free Vision (Gemma-4 / VL)',
+          hasOpenAiKey: false,
+          hasOpenRouterKey: true,
+          visionActive: true,
+          aiActive: true
+        };
+      }
+      const model = settings.credentials.openrouterModel.trim() || 'google/gemini-2.5-flash';
+      const shortName = model
+        .replace(/^(?:openai|google|anthropic|meta-llama)\//i, '')
+        .toUpperCase();
+      return {
+        activeTierLabel: `${shortName} — قراءة بصرية AI مباشرة`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey: true,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+
+    if (hasGroqVision) {
+      return {
+        activeTierLabel: `Groq Vision (${groqModel})`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+
+    if (this.ollamaVisionModel) {
+      return {
+        activeTierLabel: `Local AI Vision (${this.ollamaVisionModel})`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+
+    if (this.ollamaTextModel) {
+      return {
+        activeTierLabel: `Local AI (${this.ollamaTextModel}) + OCR`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: false,
+        aiActive: true,
+        warningAr: 'يعمل بموديل Ollama النصي المحلي (أضف qwen2.5vl أو gemma3 للرؤية البصرية)'
+      };
+    }
+
+    if (keys.openrouterKey && orDailyExhausted) {
+      return {
+        activeTierLabel: 'OpenRouter: انتهى الحدّ المجاني اليومي — وضع نصي مؤقت',
+        hasOpenAiKey: false,
+        hasOpenRouterKey: false,
+        visionActive: false,
+        aiActive: Date.now() >= this.pollinationsCooldownUntil,
+        warningAr:
+          'انتهت الـ 50 محاولة المجانية اليومية لـ OpenRouter — أضف مفتاح Gemini (AIza...) أو Groq مجانياً أو شغّل Ollama للرؤية البصرية AI'
+      };
+    }
+
+    if (keys.geminiKey && !this.hasActiveGemini(keys)) {
+      return {
+        activeTierLabel: 'مفتاح Gemini غير صالح — يعمل بالوضع الاحتياطي',
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: false,
+        aiActive: Date.now() >= this.pollinationsCooldownUntil,
+        warningAr: 'مفتاح Gemini الحالي أعاد خطأ صلاحية 400/403 — استبدله بمفتاح AIza... صحيح'
+      };
+    }
+
+    return {
+      activeTierLabel: 'Open GPT العام (نصي بدون رؤية AI)',
+      hasOpenAiKey: false,
+      hasOpenRouterKey: false,
+      visionActive: false,
+      aiActive: Date.now() >= this.pollinationsCooldownUntil,
+      warningAr:
+        'الرؤية البصرية AI تتطلب مفتاح Gemini/Groq/OpenRouter صالحاً أو Ollama محلياً — يعمل الآن بـ OCR + AI نصي'
+    };
   }
 
   private hasActiveOpenRouter(keys: ResolvedOpenKeys): boolean {
@@ -125,8 +345,13 @@ export class OpenGptProvider implements AiTranslatorPort {
 
   private getVisionFreeModels(): string[] {
     return Date.now() < this.gemma4FreeCooldownUntil
-      ? ['openrouter/free']
-      : ['google/gemma-4-26b-a4b-it:free', 'openrouter/free'];
+      ? ['openrouter/free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free']
+      : [
+          'google/gemma-4-26b-a4b-it:free',
+          'openrouter/free',
+          'google/gemma-4-31b-it:free',
+          'nvidia/nemotron-3.5-super-vl:free'
+        ];
   }
 
   /**
@@ -178,17 +403,41 @@ export class OpenGptProvider implements AiTranslatorPort {
       );
 
       let refined: AiStructuredPayload | null = null;
+      const refinerSysPrompt =
+        'أنت مخرج تعريب ألعاب فيديو محترف. ترجم النص التالي إلى عربية فصحى طبيعية وأعد JSON فقط.';
       if (this.fallbackProvider instanceof QuickFreeProvider) {
-        refined = await this.tryPollinationsText(
-          refinedPrompt,
-          'أنت مخرج تعريب ألعاب فيديو محترف. ترجم النص التالي إلى عربية فصحى طبيعية وأعد JSON فقط.'
-        );
-      }
-      if (!refined) {
+        const keys = this.keyResolver(settings);
+        if (this.hasActiveGemini(keys)) {
+          refined = await this.tryGeminiDirectText(
+            keys.geminiKey,
+            settings.credentials.geminiModel,
+            refinedPrompt,
+            refinerSysPrompt
+          );
+        }
+        if (!refined && (this.ollamaTextModel || this.ollamaVisionModel)) {
+          refined = await this.tryOllamaLocal(
+            [
+              { role: 'system', content: refinerSysPrompt },
+              { role: 'user', content: refinedPrompt }
+            ],
+            false,
+            settings
+          );
+        }
+        if (!refined) {
+          refined = await this.tryPollinationsText(refinedPrompt, refinerSysPrompt);
+        }
+        // Only fall back to non-AI GTX if the VL output lacks usable Arabic prose
+        const hasReadableArabic = /[\u0600-\u06FF]{5,}/.test(payload.arabic);
+        if (!refined && !hasReadableArabic) {
+          refined = await this.fallbackProvider.translateFromText(refinedPrompt, '', settings);
+        }
+      } else {
         refined = await this.fallbackProvider.translateFromText(refinedPrompt, '', settings);
       }
 
-      if (refined.hasDialogue && refined.arabic.trim().length > 0) {
+      if (refined && refined.hasDialogue && refined.arabic.trim().length > 0) {
         return {
           ...payload,
           speaker: refined.speaker ?? payload.speaker,
@@ -363,9 +612,8 @@ export class OpenGptProvider implements AiTranslatorPort {
             return this.refineVisionOutputIfNeeded(freeOutcome, isVision, settings);
           }
           if (
-            (freeOutcome.status === 429 &&
-              /free-models-per-day/i.test(freeOutcome.errorBody ?? '')) ||
-            (freeOutcome.status === 0 && freeModel === 'openrouter/free')
+            freeOutcome.status === 429 &&
+            /free-models-per-day/i.test(freeOutcome.errorBody ?? '')
           ) {
             this.openrouterFreeDailyCooldownUntil = Date.now() + 10 * 60_000;
             break;
@@ -395,7 +643,8 @@ export class OpenGptProvider implements AiTranslatorPort {
       orVisionActive ||
         this.hasActiveOpenAi(keys) ||
         this.hasActiveGemini(keys) ||
-        (this.hasActiveGroq(keys) && modelSupportsVision('groq', groqModel))
+        (this.hasActiveGroq(keys) && modelSupportsVision('groq', groqModel)) ||
+        Boolean(this.ollamaVisionModel)
     );
   }
 
@@ -403,12 +652,45 @@ export class OpenGptProvider implements AiTranslatorPort {
     return true;
   }
 
-  private async tryGeminiDirectVision(
+  private async tryOllamaLocal(
+    messages: unknown[],
+    isVision: boolean,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload | null> {
+    if (this.fetchFn !== fetch) {
+      return null;
+    }
+    await this.warmLocalDiscovery(settings);
+    const model = isVision
+      ? this.ollamaVisionModel
+      : this.ollamaTextModel || this.ollamaVisionModel;
+    if (!model) {
+      return null;
+    }
+    const baseUrl = (settings.credentials.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(
+      /\/+$/,
+      ''
+    );
+    const outcome = await this.tryChatEndpoint({
+      endpoint: `${baseUrl}/v1/chat/completions`,
+      body: {
+        model,
+        messages,
+        temperature: isVision ? 0.15 : 0.22,
+        max_tokens: isVision ? 230 : 300
+      },
+      timeoutMs: isVision ? 7500 : 5500
+    });
+    return outcome.payload;
+  }
+
+  private async callGeminiDirect(
     geminiKey: string,
     modelRaw: string,
-    imageBase64: string,
-    mimeType: 'image/jpeg' | 'image/png',
-    systemPrompt: string
+    parts: Array<Record<string, unknown>>,
+    systemPrompt: string,
+    temperature: number,
+    timeoutMs: number
   ): Promise<AiStructuredPayload | null> {
     const model = modelRaw.trim() || 'gemini-2.5-flash';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -421,23 +703,13 @@ export class OpenGptProvider implements AiTranslatorPort {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType, data: imageBase64 } },
-                {
-                  text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
-                }
-              ]
-            }
-          ],
+          contents: [{ role: 'user', parts }],
           generationConfig: {
-            temperature: 0.15,
+            temperature,
             responseMimeType: 'application/json'
           }
         }),
-        signal: AbortSignal.timeout(7500)
+        signal: AbortSignal.timeout(timeoutMs)
       });
       if (!response.ok) {
         if (response.status === 400 || response.status === 401 || response.status === 403) {
@@ -463,6 +735,44 @@ export class OpenGptProvider implements AiTranslatorPort {
     } catch {
       return null;
     }
+  }
+
+  private async tryGeminiDirectVision(
+    geminiKey: string,
+    modelRaw: string,
+    imageBase64: string,
+    mimeType: 'image/jpeg' | 'image/png',
+    systemPrompt: string
+  ): Promise<AiStructuredPayload | null> {
+    return this.callGeminiDirect(
+      geminiKey,
+      modelRaw,
+      [
+        { inlineData: { mimeType, data: imageBase64 } },
+        {
+          text: 'اقرأ الحوار الواضح الظاهر في صورة اللعبة فقط وترجمه تعريباً طبيعياً بدون أي هلوسة أو تخمين، وأخرج JSON صالحاً فقط.'
+        }
+      ],
+      systemPrompt,
+      0.15,
+      7500
+    );
+  }
+
+  private async tryGeminiDirectText(
+    geminiKey: string,
+    modelRaw: string,
+    userPrompt: string,
+    systemPrompt: string
+  ): Promise<AiStructuredPayload | null> {
+    return this.callGeminiDirect(
+      geminiKey,
+      modelRaw,
+      [{ text: userPrompt }],
+      systemPrompt,
+      0.22,
+      6500
+    );
   }
 
   public async translateFromVision(
@@ -568,6 +878,12 @@ export class OpenGptProvider implements AiTranslatorPort {
       }
     }
 
+    // Tier 5: Local Ollama AI Vision (e.g. gemma3, gemma4, qwen2.5vl, llama3.2-vision, minicpm-v)
+    const ollamaVisionPayload = await this.tryOllamaLocal(messages, true, settings);
+    if (ollamaVisionPayload) {
+      return ollamaVisionPayload;
+    }
+
     throw new AppError(
       'All configured AI Vision endpoints failed or exceeded credit/rate limits',
       'VISION_PROVIDER_UNAVAILABLE',
@@ -610,6 +926,19 @@ export class OpenGptProvider implements AiTranslatorPort {
       }
     }
 
+    // Tier 1.5: Direct Google Gemini AI
+    if (this.hasActiveGemini(keys)) {
+      const gemPayload = await this.tryGeminiDirectText(
+        keys.geminiKey,
+        settings.credentials.geminiModel,
+        userPrompt,
+        systemPrompt
+      );
+      if (gemPayload) {
+        return gemPayload;
+      }
+    }
+
     // Tier 2: Sub-Second OpenRouter Cascade with instant 402 credit-limit failover
     if (this.hasActiveOpenRouter(keys)) {
       const orPayload = await this.tryOpenRouterCascade(
@@ -624,7 +953,7 @@ export class OpenGptProvider implements AiTranslatorPort {
       }
     }
 
-    // Tier 2.5: Direct Groq / DeepSeek Open Keys if present cleanly before public keyless
+    // Tier 2.5: Direct Groq / DeepSeek Open Keys if present cleanly before local/public
     if (this.hasActiveGroq(keys)) {
       const groqModel =
         settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
@@ -665,6 +994,12 @@ export class OpenGptProvider implements AiTranslatorPort {
       if (dsOutcome.payload) {
         return dsOutcome.payload;
       }
+    }
+
+    // Tier 2.8: Local Ollama AI LLM when running locally on PC
+    const ollamaTextPayload = await this.tryOllamaLocal(messages, false, settings);
+    if (ollamaTextPayload) {
+      return ollamaTextPayload;
     }
 
     // Tier 3: Public Keyless Open GPT (`openai-fast`, throttled to avoid 402 storms)

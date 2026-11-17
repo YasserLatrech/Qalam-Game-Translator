@@ -27,6 +27,7 @@ export interface OpenAiCompatEndpointConfig {
 
 const VISION_MODEL_PATTERNS = [
   /llama-4/i,
+  /llama-?3\.?2-?vision/i,
   /vision/i,
   /gpt-4o/i,
   /gpt-4\.1/i,
@@ -34,10 +35,14 @@ const VISION_MODEL_PATTERNS = [
   /claude-3/i,
   /claude-.*4/i,
   /vl/i,
+  /omni/i,
   /pixtral/i,
-  /gemma-?3/i,
+  /gemma-?[34]/i,
   /llava/i,
-  /minicpm/i
+  /minicpm/i,
+  /internvl/i,
+  /glm-?4v/i,
+  /^openrouter\/free$/i
 ];
 
 export function modelSupportsVision(

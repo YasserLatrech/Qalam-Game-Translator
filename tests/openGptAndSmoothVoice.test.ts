@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseAiStructuredResponse } from '../src/domain/arabicFormatter';
 import { isInvalidOrHallucinatedVisionOutput } from '../src/domain/dialogueExtractor';
 import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
+import { modelSupportsVision } from '../src/infrastructure/providers/openaiCompatProvider';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { resolveRuntimeOpenKeys } from '../src/infrastructure/providers/openKeysResolver';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
@@ -751,18 +752,79 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       provider.translateFromVision('ZmFrZQ==', 'sys', DEFAULT_APP_SETTINGS, 'image/jpeg')
     ).rejects.toThrow();
 
-    // Dead Gemini (400) + exhausted OpenRouter free-models-per-day -> supportsVision flips false immediately!
+    // Dead Gemini (400) + exhausted OpenRouter free-models-per-day -> supportsVision & runtime status honestly report inactive Vision!
     expect(provider.supportsVision(DEFAULT_APP_SETTINGS)).toBe(false);
+    const blockedStatus = provider.getRuntimeStatus(DEFAULT_APP_SETTINGS);
+    expect(blockedStatus.visionActive).toBe(false);
+    expect(blockedStatus.warningAr).toBeTruthy();
 
-    // Call 1 in text mode hits OpenRouter once? Actually daily cooldown already active -> hits Pollinations once (402) then fallback!
+    // Call 1 in text mode hits Pollinations once (402) then fallback!
     const hitCountBefore = hitUrls.length;
     await provider.translateFromText('Line 1', 'sys', DEFAULT_APP_SETTINGS);
-    expect(hitUrls.length - hitCountBefore).toBe(1); // Only Pollinations tried once, skipped dead OpenRouter!
+    expect(hitUrls.length - hitCountBefore).toBe(1);
 
     // Call 2 within 42s Pollinations cooldown + OpenRouter cooldown makes ZERO network stalls!
     const hitCountAfter = hitUrls.length;
     await provider.translateFromText('Line 2', 'sys', DEFAULT_APP_SETTINGS);
     expect(hitUrls.length - hitCountAfter).toBe(0);
     expect(fallbackSpy).toHaveBeenCalledTimes(2);
+
+    // resetCooldowns() immediately restores Vision readiness when user updates credentials!
+    provider.resetCooldowns();
+    expect(provider.supportsVision(DEFAULT_APP_SETTINGS)).toBe(true);
+    expect(provider.getRuntimeStatus(DEFAULT_APP_SETTINGS).visionActive).toBe(true);
+  });
+
+  it('recognizes Gemma-4, Nemotron VL, Qwen-VL & OpenRouter Free as Vision models and uses Gemini Direct for both Vision & Text', async () => {
+    expect(modelSupportsVision('openrouter', 'google/gemma-4-26b-a4b-it:free')).toBe(true);
+    expect(modelSupportsVision('openrouter', 'google/gemma-4-31b-it:free')).toBe(true);
+    expect(modelSupportsVision('openrouter', 'nvidia/nemotron-3.5-super-vl:free')).toBe(true);
+    expect(modelSupportsVision('ollama', 'qwen2.5vl:3b')).toBe(true);
+
+    const gemFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      hasDialogue: true,
+                      kind: 'dialogue',
+                      speaker: 'دان هنغ',
+                      speakerOriginal: 'Dan Heng',
+                      arabic: 'ابقَ متيقظاً، الطاقة غير مستقرة هنا.',
+                      choices: [],
+                      original: 'Stay alert, the energy is unstable here.'
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: '',
+        geminiKey: 'AIzaSyTestValidGeminiKey12345678901234',
+        groqKey: '',
+        deepseekKey: ''
+      }),
+      fetchImpl: gemFetch as unknown as typeof fetch
+    });
+
+    expect(provider.getRuntimeStatus(DEFAULT_APP_SETTINGS).visionActive).toBe(true);
+    const vis = await provider.translateFromVision('ZmFrZQ==', 'sys', DEFAULT_APP_SETTINGS, 'image/jpeg');
+    expect(vis.arabic).toBe('ابقَ متيقظاً، الطاقة غير مستقرة هنا.');
+
+    const txt = await provider.translateFromText('Stay alert!', 'sys', DEFAULT_APP_SETTINGS);
+    expect(txt.arabic).toBe('ابقَ متيقظاً، الطاقة غير مستقرة هنا.');
+    expect(gemFetch).toHaveBeenCalledTimes(2);
   });
 });

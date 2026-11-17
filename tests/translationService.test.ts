@@ -495,6 +495,7 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
 
     const first = await service.translateCurrentScreen(false);
     expect(first?.arabicRaw).toContain('طوارئ');
+    expect(first?.providerUsed).toBe('quick_free');
 
     // Switch scene to line B so previous active line clears cleanly, then return to line A with AI restored
     useFallback = false;
