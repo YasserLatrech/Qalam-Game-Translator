@@ -91,6 +91,71 @@ export function areDialoguesNearDuplicate(a: string, b: string): boolean {
   return computeBigramDiceSimilarity(compactA, compactB) >= 0.88;
 }
 
+function tokenizeOverlapWords(text: string): string[] {
+  const words = canonicalizeDialogueForDedup(text)
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 || /^\d+$/.test(w));
+  return words;
+}
+
+/**
+ * Noise-tolerant check used ONLY when an active sentence is already displayed uninterrupted on screen.
+ * Rejects shorter/glitched WinRT OCR dropouts over moving 3D scenes without merging genuinely new lines
+ * or blocking longer typewriter sentence completions.
+ */
+export function areDialoguesSameActiveLine(activeBody: string, incomingBody: string): boolean {
+  if (areDialoguesNearDuplicate(activeBody, incomingBody)) {
+    return true;
+  }
+
+  const activeCanon = canonicalizeDialogueForDedup(activeBody);
+  const incomingCanon = canonicalizeDialogueForDedup(incomingBody);
+  if (!activeCanon || !incomingCanon) return false;
+
+  const activeWords = tokenizeOverlapWords(activeBody);
+  const incomingWords = tokenizeOverlapWords(incomingBody);
+  // Keep very short replies (< 4 words) strictly on exact/high-Dice matching
+  if (activeWords.length < 4 || incomingWords.length < 4) {
+    return false;
+  }
+
+  const activeCompact = activeCanon.replace(/\s+/g, '');
+  const incomingCompact = incomingCanon.replace(/\s+/g, '');
+  // Never suppress a genuinely growing typewriter completion
+  if (
+    incomingCompact.length > activeCompact.length + 3 &&
+    isDialoguePrefixExtension(activeBody, incomingBody)
+  ) {
+    return false;
+  }
+
+  const activeSet = new Set(activeWords);
+  const incomingSet = new Set(incomingWords);
+  let shared = 0;
+  for (const w of incomingSet) {
+    if (activeSet.has(w)) shared += 1;
+  }
+
+  const minUnique = Math.min(activeSet.size, incomingSet.size);
+  const unionSize = activeSet.size + incomingSet.size - shared;
+  if (minUnique === 0 || unionSize === 0) return false;
+
+  const containRatio = shared / minUnique;
+  const jaccard = shared / unionSize;
+  const dice = computeBigramDiceSimilarity(activeCompact, incomingCompact);
+  const lenRatio =
+    Math.min(activeCompact.length, incomingCompact.length) /
+    Math.max(activeCompact.length, incomingCompact.length);
+
+  // Shrank/truncated glitch of the active longer subtitle (missing trailing words due to scene particles)
+  if (incomingWords.length <= activeWords.length + 1 && containRatio >= 0.78 && dice >= 0.68) {
+    return true;
+  }
+
+  // Same-length line with 1-2 OCR character/word wobbles over animated backgrounds
+  return jaccard >= 0.66 && lenRatio >= 0.74 && dice >= 0.78;
+}
+
 /**
  * Returns true when `longerBody` is a direct typewriter continuation of an
  * incomplete `shorterBody` fragment sharing the same opening prefix.

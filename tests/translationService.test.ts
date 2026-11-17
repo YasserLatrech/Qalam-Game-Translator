@@ -766,4 +766,100 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
       vi.useRealTimers();
     }
   });
+
+  it('prevents infinite re-translation ping-pong and stabilizing dot blink when Auto-Watch scans noisy OCR over moving 3D frames', async () => {
+    const mocks = createMocks({
+      activeProvider: 'open_gpt',
+      autoFallbackToFree: true,
+      captureRegion: { displayId: 1, x: 200, y: 800, width: 1400, height: 220, scaleFactor: 1 }
+    });
+
+    const frames = [
+      "Wait... are you sure the Stellaron won't explode here?",
+      "Wait... are you sure the Stellaron won't explode here?",
+      "Wait... are you sure the Stellaron",
+      "Wait.. are ycu sure the Stellaron won't explode here",
+      "",
+      "Wait... are you sure the Stellaron won't explode here?"
+    ];
+    let frameIdx = 0;
+
+    const multiPassOcr: LocalOcrPort = {
+      extractText: vi.fn(async () => frames[frameIdx] ?? ''),
+      extractFromScreenRegion: vi.fn(async () => {
+        const text = frames[Math.min(frameIdx, frames.length - 1)];
+        return {
+          text,
+          bitmapWidth: 1400,
+          bitmapHeight: 220,
+          lines: text ? [{ text, x: 30, y: 40, w: 900, h: 30 }] : []
+        };
+      })
+    };
+
+    const translateSpy = vi.fn(async (promptText: string) => ({
+      hasDialogue: true,
+      kind: 'dialogue' as const,
+      speaker: 'مارتش سيفنث',
+      speakerOriginal: 'March 7th',
+      arabic: 'انتظر... هل أنت متأكد أن ستيلارون لن ينفجر هنا؟',
+      choices: [],
+      original: promptText,
+      isFallback: true
+    }));
+
+    const openGptMock: AiTranslatorPort = {
+      id: 'open_gpt',
+      supportsVision: () => false,
+      isConfigured: () => true,
+      translateFromVision: vi.fn(),
+      translateFromText: translateSpy
+    };
+
+    let bgVal = 40;
+    mocks.screenCapture.captureBitmapOnly = vi.fn(async () => {
+      bgVal = (bgVal + 37) % 220;
+      return { width: 40, height: 20, rgbaBuffer: new Uint8Array(40 * 20 * 4).fill(bgVal) };
+    });
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      multiPassOcr,
+      [openGptMock]
+    );
+    await service.initialize();
+    service.setAutoWatchingState(true);
+
+    const publishedSpy = vi.fn();
+    service.onDialoguePublished(publishedSpy);
+
+    // 1. Clean initial translation
+    const first = await service.translateCurrentScreen(true);
+    expect(first?.arabicRaw).toBe('انتظر... هل أنت متأكد أن ستيلارون لن ينفجر هنا؟');
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Background motion while active sentence is shown must NEVER flip UI status to 'stabilizing'
+    const tickRes = await service.pollAutoWatchTick();
+    expect(tickRes).toBe(false);
+    expect(service.getWatchLoopState().overlayStatus).toBe('ready');
+
+    // 3. Truncated / wobbled OCR frames + fallback cache hit after blink must NOT re-translate or re-speak!
+    frameIdx = 2;
+    const partialRes = await service.translateCurrentScreen(true);
+    expect(partialRes?.id).toBe(first?.id);
+
+    frameIdx = 3;
+    const typoRes = await service.translateCurrentScreen(true);
+    expect(typoRes?.id).toBe(first?.id);
+
+    frameIdx = 4;
+    await service.translateCurrentScreen(true);
+    frameIdx = 5;
+    const blinkBack = await service.translateCurrentScreen(true);
+    expect(blinkBack?.arabicRaw).toBe(first?.arabicRaw);
+
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(publishedSpy).toHaveBeenCalledTimes(1);
+  });
 });

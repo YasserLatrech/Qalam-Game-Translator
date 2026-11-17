@@ -303,11 +303,12 @@ export class TranslationService {
 
       if (verdict === 'idle') return false;
       if (verdict === 'stabilizing') {
-        if (this.overlayState.status !== 'stabilizing') {
-          this.overlayState = { status: 'stabilizing', current: this.overlayState.current };
+        // Keep the UI calm and avoid turbo-polling/dot blinking while an active line is already visible
+        if (!this.overlayState.current && this.overlayState.status !== 'stabilizing') {
+          this.overlayState = { status: 'stabilizing', current: null };
           this.notify();
         }
-        return true;
+        return !this.overlayState.current;
       }
 
       this.stability.markTranslated(grid);
@@ -541,6 +542,9 @@ export class TranslationService {
       previousCurrent
     );
     if (fastMatch) {
+      if (activeSnap.supportsMultiPass) {
+        void this.reanchorBitmapGrid();
+      }
       return this.emitFastMatch(activeSnap.extracted, activeSnap.previewDataUrl, fastMatch);
     }
 
@@ -562,14 +566,7 @@ export class TranslationService {
     }
 
     if (activeSnap.supportsMultiPass) {
-      void this.screenCapture
-        .captureBitmapOnly(this.settings.captureRegion)
-        .then((bmp) => {
-          this.stability.markTranslated(
-            computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
-          );
-        })
-        .catch(() => undefined);
+      await this.reanchorBitmapGrid();
     }
 
     const settledMatch = this.dedupGate.findUninterruptedRepeat(
@@ -588,7 +585,8 @@ export class TranslationService {
     );
     const cached = this.memory.lookupBySource(
       buildLookupKeyFromExtracted(activeSnap.extracted),
-      this.settings.arabicStyle
+      this.settings.arabicStyle,
+      isFromAutoWatch
     );
     if (cached) {
       const { speak } = this.dedupGate.evaluateCachedHit(cached, activeSourceSnap);
@@ -617,6 +615,17 @@ export class TranslationService {
       activeSnap.previewDataUrl,
       false
     );
+  }
+
+  private async reanchorBitmapGrid(): Promise<void> {
+    try {
+      const bmp = await this.screenCapture.captureBitmapOnly(this.settings.captureRegion);
+      this.stability.markTranslated(
+        computeLuminanceGrid(bmp.rgbaBuffer, bmp.width, bmp.height)
+      );
+    } catch {
+      // Ignore transient capture probe failure
+    }
   }
 
   private emitFastMatch(
@@ -792,7 +801,7 @@ export class TranslationService {
   private recordAndPublish(
     finalized: DialogueTranslation,
     sourceSnap: DedupSourceSnapshot | null = null,
-    skipMemoryCache = false,
+    isFallbackResult = false,
     isContinuousAutoScreen = false
   ): DialogueTranslation {
     const decision = this.dedupGate.evaluatePublish(
@@ -803,9 +812,7 @@ export class TranslationService {
     );
 
     if (decision.kind === 'skip_identical') {
-      if (!skipMemoryCache) {
-        this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
-      }
+      this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey, isFallbackResult);
       const preserved = decision.preserved;
       if (
         this.overlayState.status !== 'ready' ||
@@ -817,9 +824,7 @@ export class TranslationService {
       return preserved;
     }
 
-    if (!skipMemoryCache) {
-      this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey);
-    }
+    this.memory.record(finalized, this.settings.arabicStyle, sourceSnap?.bodyKey, isFallbackResult);
 
     const topHistory = this.history[0];
     const isDuplicateTop =

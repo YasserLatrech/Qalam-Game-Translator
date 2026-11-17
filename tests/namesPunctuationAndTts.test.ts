@@ -123,5 +123,10 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
     expect(spacedSearchNoise.bodyText).toBe('');
     const searchPhraseNoise = extractCleanGameDialogue('Type here to search', 'auto', false);
     expect(searchPhraseNoise.bodyText).toBe('');
+
+    // Ensure colloquial MT leakage is strictly sanitized to literary Fusha
+    expect(
+      polishArabicGameTranslation('قلتلك قبل كده خليك مستعد، استنى عشان نبدأ دلوقتي!')
+    ).toBe('قلت لك من قبل كن مستعد، انتظر لكي نبدأ الآن!');
   });
 });

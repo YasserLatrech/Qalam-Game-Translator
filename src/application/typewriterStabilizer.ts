@@ -23,6 +23,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function hasTerminalSentenceEnding(extracted: ExtractedGameDialogue): boolean {
+  const txt = (extracted.choicesHint[extracted.choicesHint.length - 1] ?? extracted.bodyText).trim();
+  return /[.!?…"\])؛؟]$/.test(txt);
+}
+
 /**
  * Coordinates Vision pixel stabilization and multi-pass OCR typewriter gating
  * so partial mid-typing fragments never trigger premature AI translations or speech.
@@ -139,7 +144,7 @@ export class TypewriterStabilizer {
 
   /**
    * Waits for ongoing typewriter character growth in OCR mode while resisting
-   * single-character punctuation flicker over animated scenes.
+   * single-character flicker and 1-frame empty flashes over animated scenes.
    */
   public async finishOcrTypewriterReveal(
     initial: OcrSnapshot,
@@ -147,41 +152,57 @@ export class TypewriterStabilizer {
     isFromAutoWatch: boolean,
     isStale: () => boolean
   ): Promise<OcrSnapshot | null | 'stale'> {
-    let activeSnap = initial;
-    if (!activeSnap.supportsMultiPass) {
-      return activeSnap;
+    let bestSnap = initial;
+    if (!bestSnap.supportsMultiPass) {
+      return bestSnap;
     }
 
-    let currSig = buildCompletenessSignature(activeSnap.extracted);
-    let currLen = countAlphanumericGrowthChars(currSig);
+    let bestLen = countAlphanumericGrowthChars(buildCompletenessSignature(bestSnap.extracted));
     const maxChecks = isFromAutoWatch ? 8 : 1;
+    let consecutiveUnchanged = 0;
+    let consecutiveEmpty = 0;
 
     for (let check = 0; check < maxChecks; check++) {
-      await delay(check === 0 ? 78 : 92);
+      await delay(check === 0 ? 85 : 95);
       if (isStale()) return 'stale';
 
       const nextSnap = await this.readSingleOcrSnapshot(settings, !isFromAutoWatch);
       if (isStale()) return 'stale';
-      if (!hasReadableDialogueText(nextSnap.extracted)) return null;
+
+      if (!hasReadableDialogueText(nextSnap.extracted)) {
+        consecutiveEmpty += 1;
+        if (consecutiveEmpty >= 2) {
+          return null;
+        }
+        continue;
+      }
+      consecutiveEmpty = 0;
 
       const nextSig = buildCompletenessSignature(nextSnap.extracted);
       const nextLen = countAlphanumericGrowthChars(nextSig);
       const choiceGrew =
-        nextSnap.extracted.choicesHint.length > activeSnap.extracted.choicesHint.length;
-      if (nextLen > currLen + 1 || choiceGrew) {
-        activeSnap = nextSnap;
-        currSig = nextSig;
-        currLen = nextLen;
+        nextSnap.extracted.choicesHint.length > bestSnap.extracted.choicesHint.length;
+
+      if (nextLen > bestLen + 1 || choiceGrew) {
+        bestSnap = nextSnap;
+        bestLen = nextLen;
+        consecutiveUnchanged = 0;
         continue;
       }
 
-      if (nextLen >= currLen) {
-        activeSnap = nextSnap;
+      if (nextLen === bestLen && nextSnap.extracted.bodyText.length >= bestSnap.extracted.bodyText.length) {
+        bestSnap = nextSnap;
       }
-      break;
+
+      consecutiveUnchanged += 1;
+      const settlesNeeded =
+        !isFromAutoWatch || hasTerminalSentenceEnding(bestSnap.extracted) || bestLen >= 48 ? 1 : 2;
+      if (consecutiveUnchanged >= settlesNeeded) {
+        break;
+      }
     }
 
-    return activeSnap;
+    return bestSnap;
   }
 }
 

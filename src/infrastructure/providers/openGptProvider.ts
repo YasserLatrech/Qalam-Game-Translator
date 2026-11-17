@@ -484,9 +484,9 @@ export class OpenGptProvider implements AiTranslatorPort {
         ],
         reasoning_effort: 'low',
         temperature: 0.2,
-        max_tokens: 280
+        max_tokens: 700
       },
-      timeoutMs: 6500,
+      timeoutMs: 8500,
       fetchImpl: this.fetchFn
     });
     if (outcome.payload) return outcome.payload;

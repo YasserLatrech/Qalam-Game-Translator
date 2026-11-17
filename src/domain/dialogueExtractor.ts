@@ -6,6 +6,7 @@ import type {
 import {
   areArabicOutputsEquivalent,
   areDialoguesNearDuplicate,
+  areDialoguesSameActiveLine,
   canonicalizeArabicForDedup,
   canonicalizeDialogueForDedup,
   computeBigramDiceSimilarity,
@@ -25,6 +26,7 @@ import {
 export {
   areArabicOutputsEquivalent,
   areDialoguesNearDuplicate,
+  areDialoguesSameActiveLine,
   canonicalizeArabicForDedup,
   canonicalizeDialogueForDedup,
   computeBigramDiceSimilarity,

@@ -1,6 +1,7 @@
 import {
   areArabicOutputsEquivalent,
   areDialoguesNearDuplicate,
+  areDialoguesSameActiveLine,
   computeBigramDiceSimilarity,
   isDialoguePrefixExtension,
   type ExtractedGameDialogue
@@ -8,6 +9,7 @@ import {
 import type { ArabicStyleMode, DialogueTranslation } from '../shared/types';
 
 export const REAPPEAR_SUPPRESS_MS = 60_000;
+const MAX_ACTIVE_ALIASES = 4;
 
 export interface DedupSourceSnapshot {
   style: ArabicStyleMode;
@@ -48,7 +50,8 @@ export function toDedupSourceSnapshot(
 function isExtractedSameDialogue(
   extracted: ExtractedGameDialogue,
   style: ArabicStyleMode,
-  candidate: DedupSourceSnapshot
+  candidate: DedupSourceSnapshot,
+  aliases: ReadonlyArray<string> = []
 ): boolean {
   if (candidate.style !== style) {
     return false;
@@ -56,7 +59,13 @@ function isExtractedSameDialogue(
   const current = toDedupSourceSnapshot(extracted, style);
   const bodyMatches =
     areDialoguesNearDuplicate(current.bodyKey, candidate.bodyKey) ||
-    areDialoguesNearDuplicate(current.compositeKey, candidate.compositeKey);
+    areDialoguesNearDuplicate(current.compositeKey, candidate.compositeKey) ||
+    areDialoguesSameActiveLine(candidate.bodyKey, current.bodyKey) ||
+    aliases.some(
+      (alias) =>
+        areDialoguesNearDuplicate(current.bodyKey, alias) ||
+        areDialoguesSameActiveLine(alias, current.bodyKey)
+    );
   if (!bodyMatches) {
     return false;
   }
@@ -77,11 +86,12 @@ function isExtractedSameDialogue(
 
 /**
  * Stateful subtitle/voice deduplication gate preventing repeated translations or speech
- * across 3D scene jitter, brief empty flickers, speaker variance, and extended pauses.
+ * across 3D scene jitter, brief empty flickers, noisy partial OCR wobbles, and pauses.
  */
 export class DialogueDedupGate {
   private lastActiveSource: DedupSourceSnapshot | null = null;
   private lastPublishedEntry: PublishedEntryRecord | null = null;
+  private activeAliases: string[] = [];
 
   public clearActiveOnly(): void {
     // Preserve lastPublishedEntry so transient 1-frame empty cutscene flickers never replay voice
@@ -91,10 +101,31 @@ export class DialogueDedupGate {
   public reset(): void {
     this.lastActiveSource = null;
     this.lastPublishedEntry = null;
+    this.activeAliases = [];
   }
 
   public markActiveSource(snapshot: DedupSourceSnapshot): void {
+    // Preserve longer clean bodyKey over shorter noisy OCR flickers
+    if (
+      this.lastActiveSource &&
+      this.lastActiveSource.style === snapshot.style &&
+      areDialoguesSameActiveLine(this.lastActiveSource.bodyKey, snapshot.bodyKey)
+    ) {
+      this.recordActiveAlias(snapshot.bodyKey);
+      if (snapshot.bodyKey.length < this.lastActiveSource.bodyKey.length) {
+        return;
+      }
+    }
     this.lastActiveSource = snapshot;
+  }
+
+  private recordActiveAlias(bodyKey: string): void {
+    const trimmed = bodyKey.trim();
+    if (!trimmed || this.activeAliases.includes(trimmed)) return;
+    this.activeAliases.push(trimmed);
+    if (this.activeAliases.length > MAX_ACTIVE_ALIASES) {
+      this.activeAliases.shift();
+    }
   }
 
   public findUninterruptedRepeat(
@@ -106,7 +137,7 @@ export class DialogueDedupGate {
     if (
       previousCurrent &&
       this.lastActiveSource &&
-      isExtractedSameDialogue(extracted, style, this.lastActiveSource)
+      isExtractedSameDialogue(extracted, style, this.lastActiveSource, this.activeAliases)
     ) {
       return previousCurrent;
     }
@@ -115,7 +146,7 @@ export class DialogueDedupGate {
       this.lastPublishedEntry &&
       (isFromAutoWatch ||
         Date.now() - this.lastPublishedEntry.publishedAt <= REAPPEAR_SUPPRESS_MS) &&
-      isExtractedSameDialogue(extracted, style, this.lastPublishedEntry)
+      isExtractedSameDialogue(extracted, style, this.lastPublishedEntry, this.activeAliases)
     ) {
       return this.lastPublishedEntry.translation;
     }
@@ -169,7 +200,10 @@ export class DialogueDedupGate {
         )
     );
     const sameSource = Boolean(
-      sourceSnap && prev?.bodyKey && areDialoguesNearDuplicate(sourceSnap.bodyKey, prev.bodyKey)
+      sourceSnap &&
+        prev?.bodyKey &&
+        (areDialoguesNearDuplicate(sourceSnap.bodyKey, prev.bodyKey) ||
+          areDialoguesSameActiveLine(prev.bodyKey, sourceSnap.bodyKey))
     );
 
     if (prev && prev.style === style && withinWindow && (sameArabic || sameSource)) {
@@ -200,6 +234,11 @@ export class DialogueDedupGate {
         ? `${finalized.speakerOriginal}: ${finalized.originalText}`
         : finalized.originalText
     };
+    if (!isContinuation && !sameSource) {
+      this.activeAliases = [effectiveSnap.bodyKey];
+    } else {
+      this.recordActiveAlias(effectiveSnap.bodyKey);
+    }
     this.lastActiveSource = effectiveSnap;
     this.lastPublishedEntry = {
       ...effectiveSnap,

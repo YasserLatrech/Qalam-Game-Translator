@@ -20,14 +20,28 @@ interface NameCarrierPair {
 }
 
 const MALE_CARRIERS: NameCarrierPair[] = [
-  { en: 'Adam', ar: 'آدم' }, { en: 'Omar', ar: 'عمر' }, { en: 'Sami', ar: 'سامي' },
-  { en: 'Mazen', ar: 'مازن' }, { en: 'Nabil', ar: 'نبيل' }, { en: 'Fares', ar: 'فارس' }
+  { en: 'Arthur', ar: 'آرثر' }, { en: 'Tariq', ar: 'طارق' }, { en: 'Nizar', ar: 'نزار' },
+  { en: 'Julian', ar: 'جوليان' }, { en: 'Victor', ar: 'فيكتور' }, { en: 'Marcus', ar: 'ماركوس' }
 ];
 
 const FEMALE_CARRIERS: NameCarrierPair[] = [
-  { en: 'Samira', ar: 'سميرة' }, { en: 'Nadia', ar: 'نادية' },
-  { en: 'Salma', ar: 'سلمى' }, { en: 'Karima', ar: 'كريمة' }
+  { en: 'Clara', ar: 'كلارا' }, { en: 'Elena', ar: 'إيلينا' },
+  { en: 'Layla', ar: 'ليلى' }, { en: 'Nora', ar: 'نورا' }
 ];
+
+const NON_PERSON_NOUN_SUFFIX_RX =
+  /\b(?:Prison|Station|Express|Chamber|Palace|City|Order|Legion|Council|Guild|Division|Academy|Hall|Ruins|Temple|Forest|Gate|Core|Ship|Tower|Harbor|Citadel|Sanctuary|Empire|Republic|Company)\b$/i;
+
+function isLikelyPlaceOrObjectName(properName: string, fullText: string): boolean {
+  if (NON_PERSON_NOUN_SUFFIX_RX.test(properName)) {
+    return true;
+  }
+  const precededByArticle = new RegExp(
+    `\\b(?:the|a|an|this|that|enter|inside|within|toward|towards|into)\\s+${escapeRegExp(properName)}\\b`,
+    'i'
+  );
+  return precededByArticle.test(fullText);
+}
 
 const KNOWN_FEMALE_NAMES = new Set([
   'grace', 'faith', 'hope', 'rose', 'ciri', 'yennefer', 'triss', 'melina', 'ranni',
@@ -266,6 +280,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
     let femaleIdx = 0;
 
     for (const properName of detectedNames) {
+      // Never replace places, organizations, or definite-article nouns with human carrier names
+      if (isLikelyPlaceOrObjectName(properName, masked)) {
+        continue;
+      }
+
       const isFemale = isLikelyFemaleProperName(properName, settings.glossary);
       const pool = isFemale ? FEMALE_CARRIERS : MALE_CARRIERS;
 
@@ -291,20 +310,25 @@ export class QuickFreeProvider implements AiTranslatorPort {
       carrierSubstitutions.push({ carrierAr: chosen.ar, targetAr });
     }
 
+    const isFrenchText =
+      settings.sourceLanguage === 'fr-FR' || /[éèêàùçœîô]/i.test(masked);
     const sourceLang =
       settings.sourceLanguage === 'fr-FR'
         ? 'fr'
         : settings.sourceLanguage === 'en-US'
           ? 'en'
-          : 'auto';
+          : isFrenchText
+            ? 'fr'
+            : /[A-Za-z]{2,}/.test(masked)
+              ? 'en'
+              : 'auto';
 
     let translated = '';
     try {
       translated = await this.callGoogleGtx(masked, sourceLang);
     } catch {
-      const isFrench = settings.sourceLanguage === 'fr-FR' || /[éèêàùçœîô]/i.test(masked);
       try {
-        translated = await this.callMyMemoryFallback(masked, isFrench ? 'fr' : 'en');
+        translated = await this.callMyMemoryFallback(masked, isFrenchText ? 'fr' : 'en');
       } catch {
         throw new AppError(
           'Free translation endpoints unreachable',

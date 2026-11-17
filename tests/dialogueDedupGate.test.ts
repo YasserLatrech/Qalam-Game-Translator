@@ -145,4 +145,50 @@ describe('DialogueDedupGate', () => {
       expect(decision.speak).toBe(false);
     }
   });
+
+  it('rejects noisy partial OCR dropouts of the active sentence while letting genuinely new lines pass', () => {
+    const gate = new DialogueDedupGate();
+    const fullExtracted: ExtractedGameDialogue = {
+      speakerHint: 'Kafka',
+      bodyText: 'Listen carefully, Trailblazer, we cannot let the Antimatter Legion reach the core.',
+      choicesHint: []
+    };
+    const fullSnap = toDedupSourceSnapshot(fullExtracted, 'cinematic_fusha');
+    const fullTr = makeTranslation({
+      id: 'tr-kafka-full',
+      speaker: 'كافكا',
+      speakerOriginal: 'Kafka',
+      arabicRaw: 'استمع جيداً أيها الرائد، لا يمكننا السماح لفيلق المادة المضادة بالوصول إلى النواة.',
+      originalText: fullExtracted.bodyText
+    });
+
+    gate.evaluatePublish(fullTr, 'cinematic_fusha', fullSnap, true);
+
+    // Background glow truncates last 2 words / corrupts 1 word while same sentence remains visible
+    const truncatedGlitch: ExtractedGameDialogue = {
+      speakerHint: 'Kafka',
+      bodyText: 'Listen carefully, Trailblazer, we cannot let the Antimatter Legion',
+      choicesHint: []
+    };
+    expect(
+      gate.findUninterruptedRepeat(truncatedGlitch, 'cinematic_fusha', true, fullTr)?.id
+    ).toBe('tr-kafka-full');
+
+    const garbledWordGlitch: ExtractedGameDialogue = {
+      speakerHint: 'Kafka',
+      bodyText: 'Listen carefully Trailblazcr we cannt let the Antimatter Legion reach the core',
+      choicesHint: []
+    };
+    expect(
+      gate.findUninterruptedRepeat(garbledWordGlitch, 'cinematic_fusha', true, fullTr)?.id
+    ).toBe('tr-kafka-full');
+
+    // Genuinely new line even by the SAME speaker MUST NOT be suppressed
+    const newLine: ExtractedGameDialogue = {
+      speakerHint: 'Kafka',
+      bodyText: 'Head for the eastern docking bay before the seal collapses!',
+      choicesHint: []
+    };
+    expect(gate.findUninterruptedRepeat(newLine, 'cinematic_fusha', true, fullTr)).toBeNull();
+  });
 });

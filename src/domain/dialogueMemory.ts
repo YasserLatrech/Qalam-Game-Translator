@@ -16,6 +16,7 @@ interface CachedTranslationRecord {
   style: ArabicStyleMode;
   lookupSource: string;
   translation: DialogueTranslation;
+  fromFallback: boolean;
 }
 
 export class DialogueContextMemory {
@@ -38,7 +39,8 @@ export class DialogueContextMemory {
   public record(
     translation: DialogueTranslation,
     style: ArabicStyleMode,
-    rawLookupSource?: string
+    rawLookupSource?: string,
+    fromFallback = false
   ): void {
     if (!translation.hasDialogue || !translation.arabicRaw.trim()) {
       return;
@@ -51,13 +53,19 @@ export class DialogueContextMemory {
 
     for (const sourceStr of indexSources) {
       const key = this.buildCacheKey(sourceStr, style);
-      if (this.cache.has(key)) {
+      const existing = this.cache.get(key);
+      // Never overwrite a verified AI localization with a temporary MT fallback
+      if (existing && !existing.fromFallback && fromFallback) {
+        continue;
+      }
+      if (existing) {
         this.cache.delete(key);
       }
       this.cache.set(key, {
         style,
         lookupSource: sourceStr,
-        translation
+        translation,
+        fromFallback
       });
       if (this.cache.size > this.maxCacheEntries) {
         const oldestKey = this.cache.keys().next().value;
@@ -65,6 +73,11 @@ export class DialogueContextMemory {
           this.cache.delete(oldestKey);
         }
       }
+    }
+
+    // Do not pollute LLM narrative context memory with raw MT fallbacks
+    if (fromFallback) {
+      return;
     }
 
     // Avoid pushing duplicate consecutive context entries even under minor OCR punctuation variance
@@ -96,13 +109,15 @@ export class DialogueContextMemory {
 
   public lookupBySource(
     sourceText: string,
-    style: ArabicStyleMode
+    style: ArabicStyleMode,
+    includeFallback = false
   ): DialogueTranslation | null {
     const trimmed = sourceText.trim();
     if (!trimmed) return null;
 
     const key = this.buildCacheKey(trimmed, style);
-    let hitRecord = this.cache.get(key);
+    const directHit = this.cache.get(key);
+    let hitRecord = directHit && (includeFallback || !directHit.fromFallback) ? directHit : undefined;
 
     if (!hitRecord) {
       // Secondary OCR-jitter resilient scan across cached entries for the active style
@@ -111,6 +126,7 @@ export class DialogueContextMemory {
         const candidate = entries[i];
         if (
           candidate.style === style &&
+          (includeFallback || !candidate.fromFallback) &&
           areDialoguesNearDuplicate(trimmed, candidate.lookupSource)
         ) {
           hitRecord = candidate;
