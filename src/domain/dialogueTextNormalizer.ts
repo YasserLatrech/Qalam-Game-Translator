@@ -419,6 +419,7 @@ const EXACT_PHONETIC_OVERRIDES: Record<string, string> = {
   // Honkai: Star Rail, JRPG & Story-Mode Names/Terms
   'march 7th': 'مارتش سيفنث',
   march: 'مارتش',
+  'astral express': 'الأسترال إكسبرس',
   trailblazer: 'الرائد',
   stellaron: 'ستيلارون',
   kafka: 'كافكا',
@@ -660,9 +661,12 @@ export function extractProperNamesFromDialogue(
   const found = new Set<string>();
   const knownLower = new Set(Array.from(knownNames, (n) => n.toLowerCase()));
 
-  // Preserve ordinal/numbered character names (e.g. "March 7th") before month exclusion runs
+  // Preserve ordinal/numbered character names (e.g. "March 7th") and iconic game terms before exclusion runs
   if (/\bMarch\s+7th\b/.test(repairedText)) {
     found.add('March 7th');
+  }
+  if (/\bAstral\s+Express\b/.test(repairedText)) {
+    found.add('Astral Express');
   }
 
   // When >= 80% of 3+ words are Title-Case (e.g. player choices or UI banners like
@@ -936,6 +940,23 @@ const ENGLISH_GAME_IDIOM_REWRITES: ReadonlyArray<[RegExp, string]> = [
   [/\bwhat the (?:hell|heck)\b/gi, 'what on earth'],
   [/\bdoes(?:n['’]| no)t make sense\b/gi, 'does not seem logical'],
   [/\bmakes? sense\b/gi, 'seems logical'],
+  [/\bkeep your guard up\b/gi, 'stay alert'],
+  [/\bkeep your head down\b/gi, 'stay low'],
+  [/\byou['’]ve got to be out of your mind\b/gi, 'you must have lost your mind'],
+  [/\bout of (?:your|my|his|her|their) mind\b/gi, 'completely insane'],
+  [/\bfell for (?:that|it)\b/gi, 'were fooled by that'],
+  [/\bfall for (?:that|it)\b/gi, 'be fooled by that'],
+  [/\bspill it\b/gi, 'tell me the truth'],
+  [/\bone last score\b/gi, 'one final heist'],
+  [/\bmake no mistake\b/gi, 'be certain'],
+  [/\bgone for good\b/gi, 'gone forever'],
+  [/\bseriously\?/gi, 'really?'],
+  [/\bi['’]?m not in the mood for\b/gi, 'I have no patience for'],
+  [/\bsave your breath\b/gi, 'do not waste your words'],
+  [/\bnone of your business\b/gi, 'this does not concern you'],
+  [/\blong time no see\b/gi, 'it has been a long time'],
+  [/\bmark my words\b/gi, 'remember what I say'],
+  [/,\s*sweetie(?=[.!?\s,]|$)/gi, ', my dear'],
   [/,\s*partner(?=[.!?\s]|$)/gi, ', my friend']
 ];
 
@@ -956,6 +977,14 @@ const ARABIC_MT_POLISH_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
   [/(?:لقد )?حصلنا على ظهرك/g, 'نحن نحميك'],
   [/(?:لدي|أملك) ظهرك/g, 'أنا أساندك'],
   [/أعطني استراحة/g, 'كفى هذا'],
+  [/بجد([.!؟])/g, 'حقاً$1'],
+  [/حافظ على حراستك/g, 'ابقَ في حالة تأهب'],
+  [/البقاء في حالة تأهب/g, 'ابقَ في حالة تأهب'],
+  [/خارج عقلك/g, 'قد فقدت صوابك'],
+  [/نتيجة أخيرة/g, 'عملية أخيرة'],
+  [/اسكبها/g, 'تكلم بصراحة'],
+  [/ألا تقول إنك/g, 'لا تقل لي إنك'],
+  [/استرخي يا عزيزتي/g, 'اهدأ يا عزيزي'],
   [/يا\s+شريك(?=[.!؟،,\s]|$)/g, 'يا رفيقي'],
   [/،\s*شريك([.!؟]?)/g, '، يا رفيقي$1']
 ];

@@ -107,8 +107,13 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
     );
     expect(rewritten.toLowerCase()).toContain('do not worry');
     expect(rewritten.toLowerCase()).toContain('we will protect you');
-    expect(polishArabicGameTranslation('لا تتعرق. حصلنا على ظهرك، شريك.')).toBe(
-      'لا تقلق. نحن نحميك، يا رفيقي.'
+    expect(
+      rewriteEnglishGameIdiomsForTranslation(
+        "Seriously? Spill it, you're out of your mind!"
+      ).toLowerCase()
+    ).toContain('tell me the truth');
+    expect(polishArabicGameTranslation('بجد؟ اسكبها، لا تتعرق. حصلنا على ظهرك، شريك.')).toBe(
+      'حقاً؟ تكلم بصراحة، لا تقلق. نحن نحميك، يا رفيقي.'
     );
 
     // Windows Taskbar Search + icon-glyph OCR garbage ("Search p:-CD" & "UID•. 701234567") must be completely ignored
