@@ -13,9 +13,84 @@ import {
 } from '../../domain/dialogueTextNormalizer';
 import type { AiStructuredPayload } from '../../shared/schemas';
 import type { AppSettings, GlossaryEntry } from '../../shared/types';
+import { EndpointCircuitBreaker } from './circuitBreaker';
+
+export interface QuickFreeProviderOptions {
+  fetchImpl?: typeof fetch;
+}
 
 interface MyMemoryApiResponse {
   responseData?: { translatedText?: string };
+}
+
+interface GoogleMirrorDescriptor {
+  readonly slot: string;
+  readonly format: 'single' | 't';
+  buildUrl(text: string, sourceLang: string): string;
+}
+
+const FREE_MIRROR_TIMINGS = {
+  GOOGLE_TIMEOUT_MS: 4500,
+  GOOGLE_RATE_COOLDOWN_MS: 30_000,
+  MYMEMORY_TIMEOUT_MS: 4500,
+  MYMEMORY_DAILY_COOLDOWN_MS: 60 * 60_000
+} as const;
+
+const GOOGLE_TRANSLATE_MIRRORS: readonly GoogleMirrorDescriptor[] = [
+  {
+    slot: 'google:gtx',
+    format: 'single',
+    buildUrl: (text, sl) =>
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+        sl
+      )}&tl=ar&dt=t&q=${encodeURIComponent(text)}`
+  },
+  {
+    slot: 'google:dict_chrome',
+    format: 'single',
+    buildUrl: (text, sl) =>
+      `https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=${encodeURIComponent(
+        sl
+      )}&tl=ar&dt=t&q=${encodeURIComponent(text)}`
+  },
+  {
+    slot: 'google:clients5',
+    format: 't',
+    buildUrl: (text, sl) =>
+      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+        sl
+      )}&tl=ar&q=${encodeURIComponent(text)}`
+  }
+];
+
+function parseGoogleTranslatePayload(raw: unknown, format: 'single' | 't'): string {
+  if (!Array.isArray(raw)) {
+    throw new Error('Unexpected Google Translate payload');
+  }
+
+  if (format === 'single') {
+    if (!Array.isArray(raw[0])) {
+      throw new Error('Unexpected GTX payload');
+    }
+    const joined = (raw[0] as unknown[])
+      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    if (!joined) throw new Error('Empty GTX translation');
+    return joined;
+  }
+
+  const joined = raw
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (Array.isArray(item) && typeof item[0] === 'string') return item[0].trim();
+      return '';
+    })
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  if (!joined) throw new Error('Empty clients5 translation');
+  return joined;
 }
 
 interface NameCarrierPair {
@@ -139,6 +214,16 @@ export class QuickFreeProvider implements AiTranslatorPort {
   public readonly id = 'quick_free' as const;
   private readonly properNameCache = new Map<string, string>();
   private readonly knownCharacterNames = new Set<string>();
+  private readonly breaker = new EndpointCircuitBreaker();
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: QuickFreeProviderOptions = {}) {
+    this.fetchFn = options.fetchImpl ?? fetch;
+  }
+
+  public resetCooldowns(): void {
+    this.breaker.reset();
+  }
 
   public supportsVision(): boolean {
     return false;
@@ -170,40 +255,77 @@ export class QuickFreeProvider implements AiTranslatorPort {
     }
   }
 
-  private async callGoogleGtx(maskedText: string, sourceLang: string): Promise<string> {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
-      sourceLang
-    )}&tl=ar&dt=t&q=${encodeURIComponent(maskedText)}`;
+  private async translateViaGoogleMirrors(maskedText: string, sourceLang: string): Promise<string> {
+    let lastError: unknown = new Error('No free Google Translate mirror available');
 
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(7500)
-    });
-    if (!res.ok) throw new Error(`GTX HTTP ${res.status}`);
+    for (const mirror of GOOGLE_TRANSLATE_MIRRORS) {
+      if (this.breaker.isOpen(mirror.slot)) continue;
 
-    const raw: unknown = await res.json();
-    if (!Array.isArray(raw) || !Array.isArray(raw[0])) throw new Error('Unexpected GTX payload');
+      try {
+        const res = await this.fetchFn(mirror.buildUrl(maskedText, sourceLang), {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(FREE_MIRROR_TIMINGS.GOOGLE_TIMEOUT_MS)
+        });
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 403) {
+            this.breaker.trip(
+              mirror.slot,
+              FREE_MIRROR_TIMINGS.GOOGLE_RATE_COOLDOWN_MS,
+              undefined,
+              `HTTP ${res.status}`
+            );
+          }
+          throw new Error(`${mirror.slot} HTTP ${res.status}`);
+        }
 
-    const joined = (raw[0] as unknown[])
-      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-      .join('')
-      .trim();
-    if (!joined) throw new Error('Empty GTX translation');
-    return joined;
+        const raw: unknown = await res.json();
+        return parseGoogleTranslatePayload(raw, mirror.format);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    throw lastError;
   }
 
   private async callMyMemoryFallback(maskedText: string, sourceLang: 'en' | 'fr'): Promise<string> {
+    if (this.breaker.isOpen('mymemory')) {
+      throw new Error('MyMemory daily quota cooling');
+    }
+
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
       maskedText.slice(0, 440)
     )}&langpair=${sourceLang}|ar`;
-    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(9000) });
-    if (!res.ok) throw new Error(`MyMemory HTTP ${res.status}`);
+    const res = await this.fetchFn(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(FREE_MIRROR_TIMINGS.MYMEMORY_TIMEOUT_MS)
+    });
+    if (!res.ok) {
+      if (res.status === 429 || res.status === 402 || res.status === 403) {
+        this.breaker.trip(
+          'mymemory',
+          FREE_MIRROR_TIMINGS.MYMEMORY_DAILY_COOLDOWN_MS,
+          undefined,
+          `HTTP ${res.status}`
+        );
+      }
+      throw new Error(`MyMemory HTTP ${res.status}`);
+    }
 
     const data = (await res.json()) as MyMemoryApiResponse;
     const translated = data.responseData?.translatedText?.trim() ?? '';
-    if (!translated || /MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(translated)) {
-      throw new Error('MyMemory quota or length error');
+    if (/MYMEMORY WARNING|YOU USED ALL AVAILABLE/i.test(translated)) {
+      this.breaker.trip(
+        'mymemory',
+        FREE_MIRROR_TIMINGS.MYMEMORY_DAILY_COOLDOWN_MS,
+        undefined,
+        'daily_quota'
+      );
+      throw new Error('MyMemory quota exceeded');
+    }
+    if (!translated || /QUERY LENGTH LIMIT/i.test(translated)) {
+      throw new Error('MyMemory length or empty error');
     }
     return translated;
   }
@@ -253,7 +375,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
       .join(' ');
     let arabicName = '';
     try {
-      const stripped = (await this.callGoogleGtx(`Mr. ${titleCaseName}`, 'en'))
+      const stripped = (await this.translateViaGoogleMirrors(`Mr. ${titleCaseName}`, 'en'))
         .replace(/^(?:السيد|السيدة|مستر)\s+/u, '')
         .replace(/[.،!؟]/g, '')
         .trim();
@@ -365,7 +487,7 @@ export class QuickFreeProvider implements AiTranslatorPort {
 
     let translated = '';
     try {
-      translated = await this.callGoogleGtx(masked, sourceLang);
+      translated = await this.translateViaGoogleMirrors(masked, sourceLang);
     } catch {
       try {
         translated = await this.callMyMemoryFallback(masked, isFrenchText ? 'fr' : 'en');

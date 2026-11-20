@@ -41,7 +41,8 @@ export class OpenGptProvider implements AiTranslatorPort {
   constructor(options: OpenGptProviderOptions = {}) {
     this.keyResolver = options.keyResolver ?? resolveRuntimeOpenKeys;
     this.hasCustomFallback = Boolean(options.fallbackProvider);
-    this.fallbackProvider = options.fallbackProvider ?? new QuickFreeProvider();
+    this.fallbackProvider =
+      options.fallbackProvider ?? new QuickFreeProvider({ fetchImpl: options.fetchImpl });
     this.fetchFn = options.fetchImpl ?? fetch;
   }
 

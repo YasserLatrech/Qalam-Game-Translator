@@ -8,6 +8,7 @@ import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
 import { modelSupportsVision } from '../src/infrastructure/providers/openaiCompatProvider';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { resolveRuntimeOpenKeys } from '../src/infrastructure/providers/openKeysResolver';
+import { QuickFreeProvider } from '../src/infrastructure/providers/quickFreeProvider';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
 import {
   ArabicNeuralTts,
@@ -860,5 +861,93 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       openrouterApiKey: '',
       openaiApiKey: ''
     });
+  });
+
+  it('rotates across free Google Translate mirrors when gtx returns 429 and remembers rate cooldowns', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes('client=gtx')) {
+        return new Response('Too Many Requests', { status: 429 });
+      }
+      if (url.includes('translate.googleapis.com') && url.includes('client=dict-chrome-ex')) {
+        return new Response('Upstream busy', { status: 503 });
+      }
+      if (url.includes('clients5.google.com/translate_a/t')) {
+        if (url.includes('Mr.%20Ajami')) {
+          return new Response(JSON.stringify(['السيد العجمي']), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            ['إنها متعبة! أسرع، علينا أن نفكر بشيء ما... آرثر، ساعدني هنا!', 'en']
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('Unexpected endpoint', { status: 500 });
+    });
+
+    const provider = new QuickFreeProvider({
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const first = await provider.translateFromText(
+      "Speaker: Ajami\n\nDialogue Text:\nShe's exhausted! Hurry, we have to think of something... Ajami, help me out!",
+      '',
+      DEFAULT_APP_SETTINGS
+    );
+
+    expect(first.hasDialogue).toBe(true);
+    expect(first.speaker).toBe('أجامي');
+    expect(first.arabic).toContain('أجامي');
+    expect(first.arabic).toContain('إنها متعبة');
+    expect(requestedUrls.some((u) => u.includes('clients5.google.com'))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes('mymemory.translated.net'))).toBe(false);
+
+    requestedUrls.length = 0;
+    await provider.translateFromText('Dialogue Text:\nStay right there.', '', DEFAULT_APP_SETTINGS);
+    expect(requestedUrls.some((u) => u.includes('client=gtx'))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('clients5.google.com'))).toBe(true);
+  });
+
+  it('cools down exhausted MyMemory daily quota after 429 warning instead of stalling subsequent ticks', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes('translate.googleapis.com') || url.includes('clients5.google.com')) {
+        return new Response('Gateway Timeout', { status: 504 });
+      }
+      if (url.includes('api.mymemory.translated.net')) {
+        return new Response(
+          JSON.stringify({
+            responseData: {
+              translatedText:
+                'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY.'
+            }
+          }),
+          { status: 429 }
+        );
+      }
+      return new Response('Error', { status: 500 });
+    });
+
+    const provider = new QuickFreeProvider({
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    await expect(
+      provider.translateFromText('Dialogue Text:\nHold on!', '', DEFAULT_APP_SETTINGS)
+    ).rejects.toMatchObject({ code: 'FREE_TRANSLATE_ERROR' });
+    expect(requestedUrls.filter((u) => u.includes('mymemory.translated.net')).length).toBe(1);
+
+    requestedUrls.length = 0;
+    await expect(
+      provider.translateFromText('Dialogue Text:\nTry again!', '', DEFAULT_APP_SETTINGS)
+    ).rejects.toMatchObject({ code: 'FREE_TRANSLATE_ERROR' });
+    expect(requestedUrls.some((u) => u.includes('mymemory.translated.net'))).toBe(false);
   });
 });
