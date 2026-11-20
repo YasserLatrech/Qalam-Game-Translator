@@ -8,6 +8,7 @@ import type {
   SourceOcrLanguage
 } from '../../../../shared/types';
 import {
+  buildOpenGptCredentialPatch,
   GAME_GENRE_OPTIONS,
   HOTKEY_FIELDS,
   PROVIDER_CARDS,
@@ -253,29 +254,28 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
                         </div>
 
                         <div>
-                          <label className="field-label">مفتاح إضافي اختياري (إن رغبت):</label>
+                          <label className="field-label">
+                            مفتاح AI مجاني / اختياري (Gemini أو Groq أو OpenRouter أو OpenAI):
+                          </label>
                           <input
                             type="password"
                             className="ag-input mono-ltr"
                             placeholder={
-                              openGptStatus?.hasOpenRouterKey || openGptStatus?.hasOpenAiKey
-                                ? 'مكتشف تلقائياً من النظام ✓'
-                                : 'sk-or-v1-... أو sk-... (اختياري)'
+                              openGptStatus?.visionActive ||
+                              openGptStatus?.hasOpenRouterKey ||
+                              openGptStatus?.hasOpenAiKey
+                                ? 'مكتشف تلقائياً ومفعّل ✓ (أو الصق AIza... / gsk_... هنا)'
+                                : 'AIza... (Gemini) أو gsk_... (Groq) أو sk-or-v1-...'
                             }
                             value={
+                              settings.credentials.geminiApiKey ||
+                              settings.credentials.groqApiKey ||
                               settings.credentials.openrouterApiKey ||
                               settings.credentials.openaiApiKey
                             }
-                            onChange={(e) => {
-                              const val = e.target.value.trim();
-                              if (!val) {
-                                updateCredentials({ openrouterApiKey: '', openaiApiKey: '' });
-                              } else if (val.startsWith('sk-or-')) {
-                                updateCredentials({ openrouterApiKey: val, openaiApiKey: '' });
-                              } else {
-                                updateCredentials({ openaiApiKey: val, openrouterApiKey: '' });
-                              }
-                            }}
+                            onChange={(e) =>
+                              updateCredentials(buildOpenGptCredentialPatch(e.target.value))
+                            }
                           />
                         </div>
                       </div>

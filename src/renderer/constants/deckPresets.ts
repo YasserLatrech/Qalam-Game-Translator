@@ -306,3 +306,20 @@ export const HOTKEY_FIELDS: ReadonlyArray<{
   { key: 'toggleAutoWatch', label: 'المراقبة التلقائية:' },
   { key: 'toggleVoice', label: 'تشغيل/كتم الصوت:' }
 ];
+
+/**
+ * Routes any pasted API key in the unified Open GPT settings input directly
+ * to the matching provider credential slot (`AIza...` -> Gemini, `gsk_...` -> Groq,
+ * `sk-or-...` -> OpenRouter, `sk-...` -> OpenAI).
+ */
+export function buildOpenGptCredentialPatch(
+  rawInput: string
+): Pick<ProviderCredentials, 'geminiApiKey' | 'groqApiKey' | 'openrouterApiKey' | 'openaiApiKey'> {
+  const val = rawInput.trim();
+  const empty = { geminiApiKey: '', groqApiKey: '', openrouterApiKey: '', openaiApiKey: '' };
+  if (!val) return empty;
+  if (/^AI/i.test(val)) return { ...empty, geminiApiKey: val };
+  if (/^gsk/i.test(val)) return { ...empty, groqApiKey: val };
+  if (/^sk-or/i.test(val)) return { ...empty, openrouterApiKey: val };
+  return { ...empty, openaiApiKey: val };
+}

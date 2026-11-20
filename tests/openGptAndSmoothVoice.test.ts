@@ -14,6 +14,7 @@ import {
   prepareArabicSpeechText,
   splitArabicIntoSmoothClauses
 } from '../src/infrastructure/tts/arabicNeuralTts';
+import { buildOpenGptCredentialPatch } from '../src/renderer/constants/deckPresets';
 import { DEFAULT_APP_SETTINGS } from '../src/shared/schemas';
 
 describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
@@ -826,5 +827,38 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     const txt = await provider.translateFromText('Stay alert!', 'sys', DEFAULT_APP_SETTINGS);
     expect(txt.arabic).toBe('ابقَ متيقظاً، الطاقة غير مستقرة هنا.');
     expect(gemFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes unified Open GPT API key input accurately across Gemini, Groq, OpenRouter, and OpenAI prefixes', () => {
+    expect(buildOpenGptCredentialPatch('AIzaSyFakeKey123456')).toEqual({
+      geminiApiKey: 'AIzaSyFakeKey123456',
+      groqApiKey: '',
+      openrouterApiKey: '',
+      openaiApiKey: ''
+    });
+    expect(buildOpenGptCredentialPatch('gsk_fakeGroqKey123')).toEqual({
+      geminiApiKey: '',
+      groqApiKey: 'gsk_fakeGroqKey123',
+      openrouterApiKey: '',
+      openaiApiKey: ''
+    });
+    expect(buildOpenGptCredentialPatch('sk-or-v1-fakeOr')).toEqual({
+      geminiApiKey: '',
+      groqApiKey: '',
+      openrouterApiKey: 'sk-or-v1-fakeOr',
+      openaiApiKey: ''
+    });
+    expect(buildOpenGptCredentialPatch('sk-proj-fakeOpenAi')).toEqual({
+      geminiApiKey: '',
+      groqApiKey: '',
+      openrouterApiKey: '',
+      openaiApiKey: 'sk-proj-fakeOpenAi'
+    });
+    expect(buildOpenGptCredentialPatch('')).toEqual({
+      geminiApiKey: '',
+      groqApiKey: '',
+      openrouterApiKey: '',
+      openaiApiKey: ''
+    });
   });
 });
