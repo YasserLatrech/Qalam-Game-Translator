@@ -255,7 +255,7 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
 
                         <div>
                           <label className="field-label">
-                            مفتاح AI مجاني / اختياري (Gemini أو Groq أو OpenRouter أو OpenAI):
+                            مفتاح AI مجاني / اختياري (Gemini أو Groq أو Ollama Cloud أو OpenRouter أو OpenAI):
                           </label>
                           <input
                             type="password"
@@ -264,12 +264,13 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
                               openGptStatus?.visionActive ||
                               openGptStatus?.hasOpenRouterKey ||
                               openGptStatus?.hasOpenAiKey
-                                ? 'مكتشف تلقائياً ومفعّل ✓ (أو الصق AIza... / gsk_... هنا)'
-                                : 'AIza... (Gemini) أو gsk_... (Groq) أو sk-or-v1-...'
+                                ? 'مكتشف تلقائياً ومفعّل ✓ (أو الصق مفتاحك هنا)'
+                                : 'AIza... (Gemini) أو gsk_... (Groq) أو مفتاح Ollama / OpenRouter'
                             }
                             value={
                               settings.credentials.geminiApiKey ||
                               settings.credentials.groqApiKey ||
+                              settings.credentials.ollamaApiKey ||
                               settings.credentials.openrouterApiKey ||
                               settings.credentials.openaiApiKey
                             }
@@ -283,36 +284,55 @@ export const AdvancedSettingsModal: React.FC<AdvancedSettingsModalProps> = ({
                   )}
 
                   {credentialForm && (
-                    <div className="deck-grid-2-1">
-                      <div>
-                        <label className="field-label">{credentialForm.primaryLabel}</label>
-                        <input
-                          type={credentialForm.primaryType}
-                          className="ag-input mono-ltr"
-                          placeholder={credentialForm.primaryPlaceholder}
-                          value={settings.credentials[credentialForm.primaryKey]}
-                          onChange={(e) =>
-                            updateCredentials({
-                              [credentialForm.primaryKey]: e.target.value
-                            })
-                          }
-                        />
+                    <>
+                      <div className="deck-grid-2-1">
+                        <div>
+                          <label className="field-label">{credentialForm.primaryLabel}</label>
+                          <input
+                            type={credentialForm.primaryType}
+                            className="ag-input mono-ltr"
+                            placeholder={credentialForm.primaryPlaceholder}
+                            value={settings.credentials[credentialForm.primaryKey]}
+                            onChange={(e) =>
+                              updateCredentials({
+                                [credentialForm.primaryKey]: e.target.value
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div>
+                          <label className="field-label">{credentialForm.modelLabel}</label>
+                          <input
+                            type="text"
+                            className="ag-input mono-ltr"
+                            value={settings.credentials[credentialForm.modelKey]}
+                            onChange={(e) =>
+                              updateCredentials({
+                                [credentialForm.modelKey]: e.target.value
+                              })
+                            }
+                          />
+                        </div>
                       </div>
 
-                      <div>
-                        <label className="field-label">{credentialForm.modelLabel}</label>
-                        <input
-                          type="text"
-                          className="ag-input mono-ltr"
-                          value={settings.credentials[credentialForm.modelKey]}
-                          onChange={(e) =>
-                            updateCredentials({
-                              [credentialForm.modelKey]: e.target.value
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
+                      {credentialForm.secretKey && (
+                        <div>
+                          <label className="field-label">{credentialForm.secretLabel}</label>
+                          <input
+                            type="password"
+                            className="ag-input mono-ltr"
+                            placeholder={credentialForm.secretPlaceholder}
+                            value={settings.credentials[credentialForm.secretKey]}
+                            onChange={(e) =>
+                              updateCredentials({
+                                [credentialForm.secretKey!]: e.target.value
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div className="provider-config-footer">

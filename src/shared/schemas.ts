@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { AppSettings } from './types';
 
+export const OLLAMA_CLOUD_KEY_RX = /^[0-9a-f]{32}\.[A-Za-z0-9_-]{16,}$/i;
+
 export const AiProviderIdSchema = z.enum([
   'open_gpt',
   'gemini',
@@ -137,6 +139,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     openaiModel: 'gpt-4.1-mini',
     deepseekApiKey: '',
     deepseekModel: 'deepseek-chat',
+    ollamaApiKey: '',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
     ollamaModel: 'gemma3:12b'
   },
@@ -195,6 +198,7 @@ export const AppSettingsSchema = z.object({
       openaiModel: z.string().default('gpt-4.1-mini'),
       deepseekApiKey: z.string().default(''),
       deepseekModel: z.string().default('deepseek-chat'),
+      ollamaApiKey: z.string().default(''),
       ollamaBaseUrl: z.string().default('http://127.0.0.1:11434'),
       ollamaModel: z.string().default('gemma3:12b')
     })

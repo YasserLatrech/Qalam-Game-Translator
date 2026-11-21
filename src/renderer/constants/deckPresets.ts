@@ -1,3 +1,4 @@
+import { OLLAMA_CLOUD_KEY_RX } from '../../shared/schemas';
 import type {
   AiProviderId,
   ArabicFontFamily,
@@ -166,9 +167,9 @@ export const PROVIDER_CARDS: ReadonlyArray<{
   },
   {
     id: 'ollama',
-    title: 'Ollama محلي (Offline)',
-    badge: 'بدون إنترنت',
-    desc: 'تشغيل محلي على جهازك عبر gemma3 أو qwen2.5vl.'
+    title: 'Ollama (محلي / سحابي)',
+    badge: 'محلي أو مفتاح سحابي',
+    desc: 'تشغيل محلي على جهازك أو سحابياً عبر ollama.com بموديلات gemma4 و kimi للرؤية البصرية.'
   },
   {
     id: 'quick_free',
@@ -185,6 +186,9 @@ export interface ProviderCredentialConfig {
   primaryPlaceholder?: string;
   modelKey: keyof ProviderCredentials;
   modelLabel: string;
+  secretKey?: keyof ProviderCredentials;
+  secretLabel?: string;
+  secretPlaceholder?: string;
 }
 
 export const PROVIDER_CREDENTIAL_FORMS: Readonly<
@@ -234,8 +238,12 @@ export const PROVIDER_CREDENTIAL_FORMS: Readonly<
     primaryKey: 'ollamaBaseUrl',
     primaryLabel: 'عنوان خادم Ollama:',
     primaryType: 'text',
+    primaryPlaceholder: 'http://127.0.0.1:11434 (أو https://ollama.com)',
     modelKey: 'ollamaModel',
-    modelLabel: 'الموديل المحلي:'
+    modelLabel: 'الموديل (مثال: gemma4:31b):',
+    secretKey: 'ollamaApiKey',
+    secretLabel: 'مفتاح Ollama Cloud (اختياري للسحابة):',
+    secretPlaceholder: 'اتركه فارغاً للتشغيل المحلي أو الصق مفتاح ollama.com'
   }
 };
 
@@ -314,12 +322,22 @@ export const HOTKEY_FIELDS: ReadonlyArray<{
  */
 export function buildOpenGptCredentialPatch(
   rawInput: string
-): Pick<ProviderCredentials, 'geminiApiKey' | 'groqApiKey' | 'openrouterApiKey' | 'openaiApiKey'> {
+): Pick<
+  ProviderCredentials,
+  'geminiApiKey' | 'groqApiKey' | 'openrouterApiKey' | 'openaiApiKey' | 'ollamaApiKey'
+> {
   const val = rawInput.trim();
-  const empty = { geminiApiKey: '', groqApiKey: '', openrouterApiKey: '', openaiApiKey: '' };
+  const empty = {
+    geminiApiKey: '',
+    groqApiKey: '',
+    openrouterApiKey: '',
+    openaiApiKey: '',
+    ollamaApiKey: ''
+  };
   if (!val) return empty;
   if (/^AI/i.test(val)) return { ...empty, geminiApiKey: val };
   if (/^gsk/i.test(val)) return { ...empty, groqApiKey: val };
   if (/^sk-or/i.test(val)) return { ...empty, openrouterApiKey: val };
+  if (OLLAMA_CLOUD_KEY_RX.test(val)) return { ...empty, ollamaApiKey: val };
   return { ...empty, openaiApiKey: val };
 }

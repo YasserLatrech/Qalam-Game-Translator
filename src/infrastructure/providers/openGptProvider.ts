@@ -7,7 +7,11 @@ import { callGeminiGenerateContent } from './geminiClient';
 import { OllamaClient } from './ollamaClient';
 import { executeChatCompletion, type ChatEndpointOutcome } from './openaiCompatEndpoint';
 import { modelSupportsVision } from './openaiCompatProvider';
-import { resolveRuntimeOpenKeys, type ResolvedOpenKeys } from './openKeysResolver';
+import {
+  resolveOllamaEndpointAndModel,
+  resolveRuntimeOpenKeys,
+  type ResolvedOpenKeys
+} from './openKeysResolver';
 import {
   executeOpenRouterCascade,
   mergeRefinedTranslation,
@@ -108,11 +112,15 @@ export class OpenGptProvider implements AiTranslatorPort {
     const keys = this.keyResolver(settings);
     const groqModel =
       settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+    const ollamaKey = keys.ollamaKey ?? '';
+    const ollamaCloudModel = resolveOllamaEndpointAndModel(settings, ollamaKey).model;
     return Boolean(
       this.isOpenRouterVisionReady(keys) ||
         this.isCloudActive('openai', keys.openaiKey) ||
         this.isCloudActive('gemini', keys.geminiKey) ||
         (this.isCloudActive('groq', keys.groqKey) && modelSupportsVision('groq', groqModel)) ||
+        (this.isCloudActive('ollama:cloud', ollamaKey) &&
+          modelSupportsVision('ollama', ollamaCloudModel)) ||
         Boolean(this.ollama.visionModel)
     );
   }
@@ -124,6 +132,11 @@ export class OpenGptProvider implements AiTranslatorPort {
       settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
     const hasGroqVision =
       this.isCloudActive('groq', keys.groqKey) && modelSupportsVision('groq', groqModel);
+    const ollamaKey = keys.ollamaKey ?? '';
+    const ollamaCloud = resolveOllamaEndpointAndModel(settings, ollamaKey);
+    const hasOllamaCloudVision =
+      this.isCloudActive('ollama:cloud', ollamaKey) &&
+      modelSupportsVision('ollama', ollamaCloud.model);
 
     if (this.isCloudActive('openai', keys.openaiKey)) {
       return {
@@ -162,6 +175,15 @@ export class OpenGptProvider implements AiTranslatorPort {
     if (hasGroqVision) {
       return {
         activeTierLabel: `Groq Vision (${groqModel})`,
+        hasOpenAiKey: false,
+        hasOpenRouterKey,
+        visionActive: true,
+        aiActive: true
+      };
+    }
+    if (hasOllamaCloudVision) {
+      return {
+        activeTierLabel: `Ollama Cloud Vision (${ollamaCloud.model})`,
         hasOpenAiKey: false,
         hasOpenRouterKey,
         visionActive: true,
@@ -295,6 +317,29 @@ export class OpenGptProvider implements AiTranslatorPort {
       if (res) return res;
     }
 
+    const ollamaKey = keys.ollamaKey ?? '';
+    const ollamaCloud = resolveOllamaEndpointAndModel(settings, ollamaKey);
+    if (
+      this.isCloudActive('ollama:cloud', ollamaKey) &&
+      modelSupportsVision('ollama', ollamaCloud.model)
+    ) {
+      const res = await this.callOpenAiCompat(
+        'ollama:cloud',
+        ollamaCloud.endpoint,
+        ollamaKey,
+        ollamaCloud.model,
+        messages,
+        {
+          temperature: 0.15,
+          maxTokens: 260,
+          jsonObject: true,
+          timeoutMs: 8000,
+          reasoningEffort: 'none'
+        }
+      );
+      if (res) return res;
+    }
+
     const ollamaPayload = await this.tryOllamaLocal(messages, true, settings);
     if (ollamaPayload) return ollamaPayload;
 
@@ -378,6 +423,26 @@ export class OpenGptProvider implements AiTranslatorPort {
       if (res) return res;
     }
 
+    const ollamaKey = keys.ollamaKey ?? '';
+    if (this.isCloudActive('ollama:cloud', ollamaKey)) {
+      const ollamaCloud = resolveOllamaEndpointAndModel(settings, ollamaKey);
+      const res = await this.callOpenAiCompat(
+        'ollama:cloud',
+        ollamaCloud.endpoint,
+        ollamaKey,
+        ollamaCloud.model,
+        messages,
+        {
+          temperature: 0.22,
+          maxTokens: 340,
+          jsonObject: true,
+          timeoutMs: 7500,
+          reasoningEffort: 'none'
+        }
+      );
+      if (res) return res;
+    }
+
     const ollamaPayload = await this.tryOllamaLocal(messages, false, settings);
     if (ollamaPayload) return ollamaPayload;
 
@@ -421,7 +486,13 @@ export class OpenGptProvider implements AiTranslatorPort {
     apiKey: string,
     model: string,
     messages: unknown[],
-    opts: { temperature: number; maxTokens: number; jsonObject: boolean; timeoutMs: number }
+    opts: {
+      temperature: number;
+      maxTokens: number;
+      jsonObject: boolean;
+      timeoutMs: number;
+      reasoningEffort?: 'none';
+    }
   ): Promise<AiStructuredPayload | null> {
     const outcome = await executeChatCompletion({
       endpoint,
@@ -431,7 +502,8 @@ export class OpenGptProvider implements AiTranslatorPort {
         messages,
         temperature: opts.temperature,
         max_tokens: opts.maxTokens,
-        ...(opts.jsonObject ? { response_format: { type: 'json_object' } } : {})
+        ...(opts.jsonObject ? { response_format: { type: 'json_object' } } : {}),
+        ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {})
       },
       timeoutMs: opts.timeoutMs,
       fetchImpl: this.fetchFn

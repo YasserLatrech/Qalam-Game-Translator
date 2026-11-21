@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseAiStructuredResponse } from '../src/domain/arabicFormatter';
 import { isInvalidOrHallucinatedVisionOutput } from '../src/domain/dialogueExtractor';
 import { buildLocalizationSystemPrompt } from '../src/domain/promptBuilder';
-import { modelSupportsVision } from '../src/infrastructure/providers/openaiCompatProvider';
+import {
+  createStandardOpenAiCompatProviders,
+  modelSupportsVision
+} from '../src/infrastructure/providers/openaiCompatProvider';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { resolveRuntimeOpenKeys } from '../src/infrastructure/providers/openKeysResolver';
 import { QuickFreeProvider } from '../src/infrastructure/providers/quickFreeProvider';
@@ -830,37 +833,134 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     expect(gemFetch).toHaveBeenCalledTimes(2);
   });
 
-  it('routes unified Open GPT API key input accurately across Gemini, Groq, OpenRouter, and OpenAI prefixes', () => {
+  it('routes unified Open GPT API key input accurately across Gemini, Groq, Ollama Cloud, OpenRouter, and OpenAI prefixes', () => {
     expect(buildOpenGptCredentialPatch('AIzaSyFakeKey123456')).toEqual({
       geminiApiKey: 'AIzaSyFakeKey123456',
       groqApiKey: '',
       openrouterApiKey: '',
-      openaiApiKey: ''
+      openaiApiKey: '',
+      ollamaApiKey: ''
     });
     expect(buildOpenGptCredentialPatch('gsk_fakeGroqKey123')).toEqual({
       geminiApiKey: '',
       groqApiKey: 'gsk_fakeGroqKey123',
       openrouterApiKey: '',
-      openaiApiKey: ''
+      openaiApiKey: '',
+      ollamaApiKey: ''
     });
     expect(buildOpenGptCredentialPatch('sk-or-v1-fakeOr')).toEqual({
       geminiApiKey: '',
       groqApiKey: '',
       openrouterApiKey: 'sk-or-v1-fakeOr',
-      openaiApiKey: ''
+      openaiApiKey: '',
+      ollamaApiKey: ''
+    });
+    expect(buildOpenGptCredentialPatch('0123456789abcdef0123456789abcdef.fakeOllamaSecret1234')).toEqual({
+      geminiApiKey: '',
+      groqApiKey: '',
+      openrouterApiKey: '',
+      openaiApiKey: '',
+      ollamaApiKey: '0123456789abcdef0123456789abcdef.fakeOllamaSecret1234'
     });
     expect(buildOpenGptCredentialPatch('sk-proj-fakeOpenAi')).toEqual({
       geminiApiKey: '',
       groqApiKey: '',
       openrouterApiKey: '',
-      openaiApiKey: 'sk-proj-fakeOpenAi'
+      openaiApiKey: 'sk-proj-fakeOpenAi',
+      ollamaApiKey: ''
     });
     expect(buildOpenGptCredentialPatch('')).toEqual({
       geminiApiKey: '',
       groqApiKey: '',
       openrouterApiKey: '',
-      openaiApiKey: ''
+      openaiApiKey: '',
+      ollamaApiKey: ''
     });
+  });
+
+  it('supports Ollama Cloud vision and text via Open GPT with reasoning_effort disabled', async () => {
+    const fakeOllamaKey = '0123456789abcdef0123456789abcdef.fakeOllamaSecret1234';
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      expect(url).toBe('https://ollama.com/v1/chat/completions');
+      const hdrs = init?.headers as Record<string, string>;
+      expect(hdrs.Authorization).toBe(`Bearer ${fakeOllamaKey}`);
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      expect(parsedBody.model).toBe('gemma4:31b');
+      expect(parsedBody.reasoning_effort).toBe('none');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  hasDialogue: true,
+                  kind: 'dialogue',
+                  speaker: 'أستا',
+                  speakerOriginal: 'Asta',
+                  arabic: 'انتبهوا، الفيلق يقترب من المقصورة الرئيسية.',
+                  choices: [],
+                  original: 'Watch out, the Legion is approaching the main deck.'
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const provider = new OpenGptProvider({
+      keyResolver: () => ({
+        openaiKey: '',
+        openrouterKey: '',
+        geminiKey: '',
+        groqKey: '',
+        deepseekKey: '',
+        ollamaKey: fakeOllamaKey
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const status = provider.getRuntimeStatus(DEFAULT_APP_SETTINGS);
+    expect(status.visionActive).toBe(true);
+    expect(status.activeTierLabel).toContain('Ollama Cloud Vision');
+
+    const res = await provider.translateFromVision(
+      'ZmFrZQ==',
+      'sys',
+      DEFAULT_APP_SETTINGS,
+      'image/jpeg'
+    );
+    expect(res.arabic).toContain('الفيلق');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('guides users clearly when an Ollama Cloud token is pasted into Groq instead of Ollama or Open GPT', async () => {
+    const fakeOllamaKey = '0123456789abcdef0123456789abcdef.fakeOllamaSecret1234';
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 })
+    ) as unknown as typeof fetch;
+
+    try {
+      const groq = createStandardOpenAiCompatProviders().find((p) => p.id === 'groq')!;
+      await expect(
+        groq.translateFromText('hello', 'sys', {
+          ...DEFAULT_APP_SETTINGS,
+          activeProvider: 'groq',
+          credentials: {
+            ...DEFAULT_APP_SETTINGS.credentials,
+            groqApiKey: fakeOllamaKey
+          }
+        })
+      ).rejects.toMatchObject({
+        code: 'PROVIDER_HTTP_ERROR',
+        messageAr: expect.stringContaining('Ollama Cloud')
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('rotates across free Google Translate mirrors when gtx returns 429 and remembers rate cooldowns', async () => {

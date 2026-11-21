@@ -146,6 +146,7 @@ export interface ProviderCredentials {
   openaiModel: string;
   deepseekApiKey: string;
   deepseekModel: string;
+  ollamaApiKey: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
 }

@@ -485,7 +485,8 @@ function wireIpcHandlers(): void {
             openKeys.openrouterKey ||
             openKeys.openaiKey ||
             openKeys.geminiKey ||
-            openKeys.groqKey
+            openKeys.groqKey ||
+            openKeys.ollamaKey
           ) {
             nativeOcr?.dispose();
           }

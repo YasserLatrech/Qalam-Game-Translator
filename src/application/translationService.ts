@@ -613,7 +613,7 @@ export class TranslationService {
       activeSnap.extracted,
       activeSourceSnap,
       activeSnap.previewDataUrl,
-      false
+      this.settings.autoFallbackToFree && provider.id !== 'quick_free'
     );
   }
 

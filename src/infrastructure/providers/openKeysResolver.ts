@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { OLLAMA_CLOUD_KEY_RX } from '../../shared/schemas';
 import type { AppSettings, OpenGptStatusInfo } from '../../shared/types';
 
 export interface ResolvedOpenKeys {
@@ -9,6 +10,7 @@ export interface ResolvedOpenKeys {
   geminiKey: string;
   groqKey: string;
   deepseekKey: string;
+  ollamaKey?: string;
 }
 
 interface RawVaultShape {
@@ -85,7 +87,7 @@ function lookupVaultKey(aliases: string[]): string {
 }
 
 function isPlausibleExternalKey(
-  provider: 'openai' | 'openrouter' | 'gemini' | 'groq' | 'deepseek',
+  provider: 'openai' | 'openrouter' | 'gemini' | 'groq' | 'deepseek' | 'ollama',
   rawValue: string | undefined
 ): string {
   const val = rawValue?.trim() ?? '';
@@ -97,10 +99,37 @@ function isPlausibleExternalKey(
       return /^sk-or-/i.test(val) && val.length >= 24 ? val : '';
     case 'groq':
       return /^gsk_/i.test(val) && val.length >= 24 ? val : '';
+    case 'ollama':
+      return OLLAMA_CLOUD_KEY_RX.test(val) ? val : '';
     case 'openai':
     case 'deepseek':
       return /^sk-/i.test(val) && val.length >= 24 ? val : '';
   }
+}
+
+/**
+ * Resolves the effective Ollama endpoint (`/v1/chat/completions`) and model
+ * for either local Ollama or Ollama Cloud (`https://ollama.com`).
+ */
+export function resolveOllamaEndpointAndModel(
+  settings: AppSettings,
+  ollamaKey?: string
+): { endpoint: string; model: string } {
+  const rawBase = settings.credentials.ollamaBaseUrl.trim();
+  const isDefaultLocal =
+    !rawBase || /^https?:\/\/(?:127\.0\.0\.1|localhost):11434\/?$/i.test(rawBase);
+  const base = (
+    ollamaKey?.trim() && isDefaultLocal ? 'https://ollama.com' : rawBase || 'http://127.0.0.1:11434'
+  ).replace(/\/+$/, '');
+  const endpoint = base.endsWith('/v1')
+    ? `${base}/chat/completions`
+    : `${base}/v1/chat/completions`;
+  const configuredModel = settings.credentials.ollamaModel.trim();
+  const model =
+    ollamaKey?.trim() && (!configuredModel || configuredModel === 'gemma3:12b')
+      ? 'gemma4:31b'
+      : configuredModel || 'gemma3:12b';
+  return { endpoint, model };
 }
 
 /**
@@ -135,12 +164,18 @@ export function resolveRuntimeOpenKeys(settings: AppSettings): ResolvedOpenKeys 
     isPlausibleExternalKey('deepseek', process.env.DEEPSEEK_API_KEY) ||
     isPlausibleExternalKey('deepseek', lookupVaultKey(['deepseek', 'deepseek_api_key']));
 
+  const ollamaKey =
+    (creds.ollamaApiKey ?? '').trim() ||
+    isPlausibleExternalKey('ollama', process.env.OLLAMA_API_KEY) ||
+    isPlausibleExternalKey('ollama', lookupVaultKey(['ollama', 'ollama_api_key']));
+
   return {
     openaiKey,
     openrouterKey,
     geminiKey,
     groqKey,
-    deepseekKey
+    deepseekKey,
+    ollamaKey
   };
 }
 

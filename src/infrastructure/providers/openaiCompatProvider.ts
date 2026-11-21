@@ -1,8 +1,11 @@
 import { AppError, type AiTranslatorPort } from '../../application/ports';
 import { parseAiStructuredResponse } from '../../domain/arabicFormatter';
-import type { AiStructuredPayload } from '../../shared/schemas';
+import { OLLAMA_CLOUD_KEY_RX, type AiStructuredPayload } from '../../shared/schemas';
 import type { AiProviderId, AppSettings } from '../../shared/types';
-import { resolveRuntimeOpenKeys } from './openKeysResolver';
+import {
+  resolveOllamaEndpointAndModel,
+  resolveRuntimeOpenKeys
+} from './openKeysResolver';
 
 interface OpenAiChatResponse {
   choices?: Array<{
@@ -42,6 +45,10 @@ const VISION_MODEL_PATTERNS = [
   /minicpm/i,
   /internvl/i,
   /glm-?4v/i,
+  /mimo/i,
+  /minimax/i,
+  /kimi/i,
+  /mistral-large-4/i,
   /^openrouter\/free$/i
 ];
 
@@ -145,9 +152,13 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
     if (
       this.cfg.id === 'openai' ||
       this.cfg.id === 'deepseek' ||
+      this.cfg.id === 'ollama' ||
       (this.cfg.id === 'openrouter' && /^(?:openai|google)\//i.test(model))
     ) {
       body.response_format = { type: 'json_object' };
+    }
+    if (this.cfg.id === 'ollama') {
+      body.reasoning_effort = 'none';
     }
     if (this.cfg.id === 'openrouter') {
       body.provider = { sort: 'latency' };
@@ -165,8 +176,27 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
       signal: AbortSignal.timeout(20000)
     });
 
-    const data = (await response.json()) as OpenAiChatResponse;
+    const rawBody = await response.text().catch(() => '');
+    let data: OpenAiChatResponse = {};
+    if (rawBody) {
+      try {
+        data = JSON.parse(rawBody) as OpenAiChatResponse;
+      } catch {
+        data = {};
+      }
+    }
     if (!response.ok) {
+      if (
+        (response.status === 401 || response.status === 403) &&
+        this.cfg.id === 'groq' &&
+        OLLAMA_CLOUD_KEY_RX.test(apiKey)
+      ) {
+        throw new AppError(
+          'Ollama Cloud key pasted into Groq provider',
+          'PROVIDER_HTTP_ERROR',
+          'هذا المفتاح خاص بخدمة Ollama Cloud وليس Groq — اختر مزوّد Ollama أو GPT الذكي المفتوح والصقه هناك'
+        );
+      }
       throw new AppError(
         data.error?.message ?? `${this.cfg.id} HTTP ${response.status}`,
         'PROVIDER_HTTP_ERROR',
@@ -227,16 +257,12 @@ export function createStandardOpenAiCompatProviders(): OpenAiCompatProvider[] {
     }),
     new OpenAiCompatProvider({
       id: 'ollama',
-      labelAr: 'Ollama المحلي',
-      getEndpoint: (s) => {
-        const base = (s.credentials.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(
-          /\/+$/,
-          ''
-        );
-        return `${base}/v1/chat/completions`;
-      },
-      getApiKey: () => '',
-      getModel: (s) => s.credentials.ollamaModel.trim() || 'gemma3:12b',
+      labelAr: 'Ollama (محلي / سحابي)',
+      getEndpoint: (s) =>
+        resolveOllamaEndpointAndModel(s, resolveRuntimeOpenKeys(s).ollamaKey).endpoint,
+      getApiKey: (s) => resolveRuntimeOpenKeys(s).ollamaKey ?? '',
+      getModel: (s) =>
+        resolveOllamaEndpointAndModel(s, resolveRuntimeOpenKeys(s).ollamaKey).model,
       requiresKey: false
     })
   ];

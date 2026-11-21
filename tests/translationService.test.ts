@@ -862,4 +862,39 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(translateSpy).toHaveBeenCalledTimes(1);
     expect(publishedSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('honors autoFallbackToFree during OCR text pass after Vision enters cooldown instead of crashing with auth error', async () => {
+    const mocks = createMocks({
+      activeProvider: 'gemini',
+      autoFallbackToFree: true,
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        geminiApiKey: 'invalid-key'
+      }
+    });
+
+    mocks.geminiMock.translateFromVision = vi.fn(async () => {
+      throw new Error('401 Invalid API Key');
+    });
+    mocks.geminiMock.translateFromText = vi.fn(async () => {
+      throw new Error('401 Invalid API Key');
+    });
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      mocks.localOcr,
+      mocks.providers
+    );
+    await service.initialize();
+
+    const first = await service.translateCurrentScreen(false);
+    expect(first?.providerUsed).toBe('quick_free');
+
+    // Second capture runs inside the 90s Vision cooldown (`runOcrPass`): must still fall back cleanly!
+    mocks.localOcr.extractText = vi.fn(async () => 'GERALT:\nStay alert near the gate!');
+    const second = await service.translateCurrentScreen(false);
+    expect(second?.providerUsed).toBe('quick_free');
+    expect(mocks.quickFreeMock.translateFromText).toHaveBeenCalledTimes(2);
+  });
 });
