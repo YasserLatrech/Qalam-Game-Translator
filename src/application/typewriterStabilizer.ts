@@ -158,7 +158,7 @@ export class TypewriterStabilizer {
     }
 
     let bestLen = countAlphanumericGrowthChars(buildCompletenessSignature(bestSnap.extracted));
-    const maxChecks = isFromAutoWatch ? 8 : 1;
+    const maxChecks = isFromAutoWatch ? 12 : 1;
     let consecutiveUnchanged = 0;
     let consecutiveEmpty = 0;
 
@@ -196,7 +196,7 @@ export class TypewriterStabilizer {
 
       consecutiveUnchanged += 1;
       const settlesNeeded =
-        !isFromAutoWatch || hasTerminalSentenceEnding(bestSnap.extracted) || bestLen >= 48 ? 1 : 2;
+        !isFromAutoWatch || hasTerminalSentenceEnding(bestSnap.extracted) ? 1 : 2;
       if (consecutiveUnchanged >= settlesNeeded) {
         break;
       }

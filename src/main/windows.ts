@@ -165,7 +165,7 @@ export class WindowManager {
     const wa = targetDisplay.workArea;
 
     const width = Math.max(460, Math.min(1080, Math.round(region.width * 0.96)));
-    const height = Math.max(160, Math.min(235, Math.max(175, Math.round(region.height * 1.32))));
+    const height = Math.max(200, Math.min(380, Math.round(region.height * 1.55)));
 
     const rawX = Math.round(region.x + (region.width - width) / 2);
     const clampedX = Math.max(wa.x + 8, Math.min(wa.x + wa.width - width - 8, rawX));
@@ -187,7 +187,7 @@ export class WindowManager {
       const primary = screen.getPrimaryDisplay();
       const wa = primary.workArea;
       const defaultWidth = Math.min(1020, Math.round(wa.width * 0.72));
-      const defaultHeight = 220;
+      const defaultHeight = 300;
       const initialBounds: OverlayBounds = settings.overlayBounds ?? {
         x: Math.round(wa.x + (wa.width - defaultWidth) / 2),
         y: Math.round(wa.y + wa.height - defaultHeight - 28),

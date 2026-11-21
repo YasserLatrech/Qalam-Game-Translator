@@ -182,7 +182,8 @@ export function isHudTelemetryNoiseLine(
   if (
     cleanWords.length >= 1 &&
     cleanWords.length <= 4 &&
-    !/[!?…—]["'”’»)\]]*$/.test(trimmed) &&
+    !/^[a-zà-ÿ]/.test(trimmed) &&
+    !/[.!?…—]["'”’»)\]]*$/.test(trimmed) &&
     cleanWords.every((w) => STANDALONE_UI_LABELS.has(w))
   ) {
     return true;

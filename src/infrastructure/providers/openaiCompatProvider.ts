@@ -146,7 +146,7 @@ export class OpenAiCompatProvider implements AiTranslatorPort {
       model,
       messages,
       temperature: 0.15,
-      max_tokens: isVision ? 230 : 320
+      max_tokens: isVision ? 680 : 820
     };
 
     if (

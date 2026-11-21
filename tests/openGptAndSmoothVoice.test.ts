@@ -11,7 +11,10 @@ import {
 } from '../src/infrastructure/providers/openaiCompatProvider';
 import { OpenGptProvider } from '../src/infrastructure/providers/openGptProvider';
 import { resolveRuntimeOpenKeys } from '../src/infrastructure/providers/openKeysResolver';
-import { QuickFreeProvider } from '../src/infrastructure/providers/quickFreeProvider';
+import {
+  QuickFreeProvider,
+  splitTextIntoSentenceChunks
+} from '../src/infrastructure/providers/quickFreeProvider';
 import { JsonConfigStore } from '../src/infrastructure/storage/jsonConfigStore';
 import {
   ArabicNeuralTts,
@@ -22,11 +25,11 @@ import { buildOpenGptCredentialPatch } from '../src/renderer/constants/deckPrese
 import { DEFAULT_APP_SETTINGS } from '../src/shared/schemas';
 
 describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
-  it('uses fast Gemini 2.5 Flash via OpenRouter with compact max_tokens when an Open Key is resolved', async () => {
+  it('uses fast Gemini 2.5 Flash via OpenRouter with non-truncating max_tokens when an Open Key is resolved', async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       expect(parsedBody.model).toBe('google/gemini-2.5-flash');
-      expect(parsedBody.max_tokens).toBe(300);
+      expect(parsedBody.max_tokens).toBe(820);
       expect(parsedBody.response_format).toEqual({ type: 'json_object' });
       expect(parsedBody.provider).toEqual({ sort: 'latency' });
       expect(parsedBody.reasoning).toEqual({ effort: 'none' });
@@ -309,12 +312,12 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     expect(urls.some((u) => u.includes('pollinations.ai'))).toBe(true);
   });
 
-  it('enables pure AI Vision automatically when Open Keys exist and uses compact JPEG + 210 max_tokens with flash-lite skipped', async () => {
+  it('enables pure AI Vision automatically when Open Keys exist and uses compact JPEG + 680 max_tokens with flash-lite skipped', async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       // Even if legacy flash-lite is in settings, Vision skips flash-lite to avoid repeat loops
       expect(parsedBody.model).toBe('google/gemini-2.5-flash');
-      expect(parsedBody.max_tokens).toBe(210);
+      expect(parsedBody.max_tokens).toBe(680);
       expect(parsedBody.temperature).toBe(0.15);
       const userContent = JSON.stringify(parsedBody.messages);
       expect(userContent).toContain('data:image/jpeg;base64,');
@@ -1049,5 +1052,46 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
       provider.translateFromText('Dialogue Text:\nTry again!', '', DEFAULT_APP_SETTINGS)
     ).rejects.toMatchObject({ code: 'FREE_TRANSLATE_ERROR' });
     expect(requestedUrls.some((u) => u.includes('mymemory.translated.net'))).toBe(false);
+  });
+
+  it('splits long multi-sentence passages at sentence boundaries and preserves the complete end without clipping', async () => {
+    const s1 =
+      'When the Antimatter Legion breached the outer shield of the station, every researcher was ordered to evacuate toward the central bay immediately.';
+    const s2 =
+      'Some of the crew refused to leave the Curio vaults behind, hoping the security barrier would hold until reinforcements arrived from the Express.';
+    const s3 =
+      'Yet the barrier shattered before midnight, leaving only a handful of defenders guarding the storage room and hoping Asta could override the lock in time.';
+    const s4 =
+      'Stay close behind me now, because the corridor ahead is crawling with Voidrangers and every single step counts until we reach the gate.';
+    const s5 =
+      'Once we restore power inside the control hub, signal March and Dan Heng immediately so everyone reaches the platform and the terminal.';
+    const longMonologue = `${s1} ${s2} ${s3} ${s4} ${s5}`;
+
+    const chunks = splitTextIntoSentenceChunks(longMonologue, 440);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(chunks.join(' ')).toContain('everyone reaches the platform and the terminal.');
+
+    let callIdx = 0;
+    const fetchMock = vi.fn(async () => {
+      callIdx += 1;
+      const ar =
+        callIdx === 1
+          ? 'الجزء الأول من الحوار.'
+          : 'ليصل الجميع إلى المنصة والمحطة الطرفية.';
+      return new Response(JSON.stringify([[[ar, 'src']]]), { status: 200 });
+    });
+
+    const provider = new QuickFreeProvider({
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+    const res = await provider.translateFromText(
+      `Dialogue Text:\n${longMonologue}`,
+      '',
+      DEFAULT_APP_SETTINGS
+    );
+
+    expect(callIdx).toBeGreaterThanOrEqual(2);
+    expect(res.arabic).toContain('الجزء الأول من الحوار');
+    expect(res.arabic).toContain('والمحطة الطرفية.');
   });
 });

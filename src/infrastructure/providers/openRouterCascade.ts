@@ -54,7 +54,7 @@ function buildOpenRouterRequestBody(
     ...(supportsJsonObject ? { response_format: { type: 'json_object' } } : {}),
     provider: { sort: 'latency' },
     temperature: 0.15,
-    max_tokens: isVision ? 210 : 300
+    max_tokens: isVision ? 680 : 820
   };
 }
 

@@ -190,5 +190,14 @@ describe('DialogueDedupGate', () => {
       choicesHint: []
     };
     expect(gate.findUninterruptedRepeat(newLine, 'cinematic_fusha', true, fullTr)).toBeNull();
+
+    // Extended continuation with new trailing words and an opening OCR wobble MUST replace the partial fragment
+    const extendedFull: ExtractedGameDialogue = {
+      speakerHint: 'Kafka',
+      bodyText:
+        'Llsten carefully, Trailblazer, we cannot let the Antimatter Legion reach the core and destroy the main vault!',
+      choicesHint: []
+    };
+    expect(gate.findUninterruptedRepeat(extendedFull, 'cinematic_fusha', true, fullTr)).toBeNull();
   });
 });

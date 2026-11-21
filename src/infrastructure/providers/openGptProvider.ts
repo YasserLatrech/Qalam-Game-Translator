@@ -272,7 +272,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         keys.openaiKey,
         settings.credentials.openaiModel.trim() || 'gpt-4.1-mini',
         messages,
-        { temperature: 0.15, maxTokens: 240, jsonObject: true, timeoutMs: 7000 }
+        { temperature: 0.15, maxTokens: 700, jsonObject: true, timeoutMs: 7000 }
       );
       if (res) return res;
     }
@@ -312,7 +312,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         keys.groqKey,
         groqModel,
         messages,
-        { temperature: 0.15, maxTokens: 220, jsonObject: false, timeoutMs: 6500 }
+        { temperature: 0.15, maxTokens: 680, jsonObject: false, timeoutMs: 6500 }
       );
       if (res) return res;
     }
@@ -331,7 +331,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         messages,
         {
           temperature: 0.15,
-          maxTokens: 260,
+          maxTokens: 720,
           jsonObject: true,
           timeoutMs: 8000,
           reasoningEffort: 'none'
@@ -368,7 +368,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         keys.openaiKey,
         settings.credentials.openaiModel.trim() || 'gpt-4.1-mini',
         messages,
-        { temperature: 0.25, maxTokens: 300, jsonObject: true, timeoutMs: 6500 }
+        { temperature: 0.25, maxTokens: 820, jsonObject: true, timeoutMs: 6500 }
       );
       if (res) return res;
     }
@@ -406,7 +406,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         keys.groqKey,
         settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct',
         messages,
-        { temperature: 0.25, maxTokens: 300, jsonObject: false, timeoutMs: 5500 }
+        { temperature: 0.25, maxTokens: 820, jsonObject: false, timeoutMs: 5500 }
       );
       if (res) return res;
     }
@@ -418,7 +418,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         keys.deepseekKey,
         settings.credentials.deepseekModel.trim() || 'deepseek-chat',
         messages,
-        { temperature: 0.25, maxTokens: 300, jsonObject: true, timeoutMs: 6500 }
+        { temperature: 0.25, maxTokens: 820, jsonObject: true, timeoutMs: 6500 }
       );
       if (res) return res;
     }
@@ -434,7 +434,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         messages,
         {
           temperature: 0.22,
-          maxTokens: 340,
+          maxTokens: 850,
           jsonObject: true,
           timeoutMs: 7500,
           reasoningEffort: 'none'
@@ -533,7 +533,7 @@ export class OpenGptProvider implements AiTranslatorPort {
         model,
         messages,
         temperature: isVision ? 0.15 : 0.22,
-        max_tokens: isVision ? 230 : 300
+        max_tokens: isVision ? 680 : 820
       },
       timeoutMs: isVision ? 7500 : 5500,
       fetchImpl: this.fetchFn

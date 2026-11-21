@@ -93,6 +93,53 @@ function parseGoogleTranslatePayload(raw: unknown, format: 'single' | 't'): stri
   return joined;
 }
 
+/** Splits long multi-sentence passages cleanly at natural sentence boundaries without clipping words. */
+export function splitTextIntoSentenceChunks(text: string, maxChunkLen: number): string[] {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= maxChunkLen) {
+    return trimmed ? [trimmed] : [];
+  }
+
+  const rawSentences = trimmed.split(/(?<=[.!?…؛؟])\s+(?=\S)/);
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushOversized = (part: string) => {
+    const words = part.split(/\s+/).filter(Boolean);
+    let piece = '';
+    for (const w of words) {
+      const candidate = piece ? `${piece} ${w}` : w;
+      if (candidate.length > maxChunkLen && piece) {
+        chunks.push(piece);
+        piece = w;
+      } else {
+        piece = candidate;
+      }
+    }
+    if (piece) chunks.push(piece);
+  };
+
+  for (const sentence of rawSentences) {
+    if (sentence.length > maxChunkLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      pushOversized(sentence);
+      continue;
+    }
+    const candidate = current ? `${current} ${sentence}` : sentence;
+    if (candidate.length > maxChunkLen && current) {
+      chunks.push(current);
+      current = sentence;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
 interface NameCarrierPair {
   en: string;
   ar: string;
@@ -255,14 +302,14 @@ export class QuickFreeProvider implements AiTranslatorPort {
     }
   }
 
-  private async translateViaGoogleMirrors(maskedText: string, sourceLang: string): Promise<string> {
+  private async translateSingleGoogleChunk(chunkText: string, sourceLang: string): Promise<string> {
     let lastError: unknown = new Error('No free Google Translate mirror available');
 
     for (const mirror of GOOGLE_TRANSLATE_MIRRORS) {
       if (this.breaker.isOpen(mirror.slot)) continue;
 
       try {
-        const res = await this.fetchFn(mirror.buildUrl(maskedText, sourceLang), {
+        const res = await this.fetchFn(mirror.buildUrl(chunkText, sourceLang), {
           method: 'GET',
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(FREE_MIRROR_TIMINGS.GOOGLE_TIMEOUT_MS)
@@ -289,13 +336,25 @@ export class QuickFreeProvider implements AiTranslatorPort {
     throw lastError;
   }
 
-  private async callMyMemoryFallback(maskedText: string, sourceLang: 'en' | 'fr'): Promise<string> {
+  private async translateViaGoogleMirrors(maskedText: string, sourceLang: string): Promise<string> {
+    const chunks = splitTextIntoSentenceChunks(maskedText, 620);
+    if (chunks.length <= 1) {
+      return this.translateSingleGoogleChunk(maskedText, sourceLang);
+    }
+    const out: string[] = [];
+    for (const chunk of chunks) {
+      out.push(await this.translateSingleGoogleChunk(chunk, sourceLang));
+    }
+    return out.join(' ').trim();
+  }
+
+  private async callMyMemorySingleChunk(chunkText: string, sourceLang: 'en' | 'fr'): Promise<string> {
     if (this.breaker.isOpen('mymemory')) {
       throw new Error('MyMemory daily quota cooling');
     }
 
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      maskedText.slice(0, 440)
+      chunkText
     )}&langpair=${sourceLang}|ar`;
     const res = await this.fetchFn(url, {
       method: 'GET',
@@ -328,6 +387,15 @@ export class QuickFreeProvider implements AiTranslatorPort {
       throw new Error('MyMemory length or empty error');
     }
     return translated;
+  }
+
+  private async callMyMemoryFallback(maskedText: string, sourceLang: 'en' | 'fr'): Promise<string> {
+    const chunks = splitTextIntoSentenceChunks(maskedText, 440);
+    const out: string[] = [];
+    for (const chunk of chunks) {
+      out.push(await this.callMyMemorySingleChunk(chunk, sourceLang));
+    }
+    return out.join(' ').trim();
   }
 
   public async transliterateProperName(rawName: string, settings: AppSettings): Promise<string> {

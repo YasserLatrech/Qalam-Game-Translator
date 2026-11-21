@@ -897,4 +897,83 @@ describe('TranslationService & Spatial Dialogue Extractor', () => {
     expect(second?.providerUsed).toBe('quick_free');
     expect(mocks.quickFreeMock.translateFromText).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps wrapped sentence ending words (close./back.) and completes extended multi-clause sentences despite opening OCR wobble', async () => {
+    const wrappedClose = extractCleanGameDialogue(
+      {
+        text: "Whatever happens inside the vault, don't get too\nclose.",
+        bitmapWidth: 1400,
+        bitmapHeight: 220,
+        lines: [
+          { text: "Whatever happens inside the vault, don't get too", x: 60, y: 40, w: 980, h: 32 },
+          { text: 'close.', x: 650, y: 86, w: 90, h: 32 }
+        ]
+      },
+      'en-US',
+      false
+    );
+    expect(wrappedClose.bodyText).toBe("Whatever happens inside the vault, don't get too close.");
+
+    const wrappedBack = extractCleanGameDialogue(
+      "Hold the perimeter and wait until the vanguard squad comes\nback.",
+      'en-US',
+      false
+    );
+    expect(wrappedBack.bodyText).toBe(
+      'Hold the perimeter and wait until the vanguard squad comes back.'
+    );
+
+    // Mid-sentence (>48 chars, no terminal punctuation) pauses across frames: must wait AND never block extended ending on OCR opening fix
+    const frames = [
+      'Whatever happens inside that sealed chamber, please remember',
+      'Whatever happens inside that sealed chamber, please remember',
+      'Whatever happens inside that sealed chamber, please remember to bring the key!',
+      'Whatever happens inside that sealed chamber, please remember to bring the key!'
+    ];
+    let idx = 0;
+    const multiPassOcr: LocalOcrPort = {
+      extractText: vi.fn(async () => frames[idx] ?? ''),
+      extractFromScreenRegion: vi.fn(async () => {
+        const text = frames[Math.min(idx, frames.length - 1)];
+        idx += 1;
+        return {
+          text,
+          bitmapWidth: 1400,
+          bitmapHeight: 220,
+          lines: [{ text, x: 40, y: 40, w: 1200, h: 32 }]
+        };
+      })
+    };
+
+    const mocks = createMocks({
+      activeProvider: 'quick_free',
+      captureRegion: { displayId: 1, x: 200, y: 800, width: 1400, height: 220, scaleFactor: 1 }
+    });
+    const spyProvider: AiTranslatorPort = {
+      ...mocks.quickFreeMock,
+      translateFromText: vi.fn(async (prompt: string) => ({
+        hasDialogue: true,
+        kind: 'dialogue' as const,
+        speaker: null,
+        speakerOriginal: null,
+        arabic: prompt.includes('bring the key')
+          ? 'مهما حدث داخل تلك الحجرة المغلقة، تذكّر أن تحضر المفتاح!'
+          : 'مهما حدث داخل تلك الحجرة المغلقة، تذكّر',
+        choices: [],
+        original: prompt
+      }))
+    };
+
+    const service = new TranslationService(
+      mocks.configStore,
+      mocks.screenCapture,
+      multiPassOcr,
+      [spyProvider]
+    );
+    await service.initialize();
+
+    const firstPass = await service.translateCurrentScreen(true);
+    expect(firstPass?.arabicRaw).toContain('أن تحضر المفتاح!');
+    expect(spyProvider.translateFromText).toHaveBeenCalledTimes(1);
+  });
 });

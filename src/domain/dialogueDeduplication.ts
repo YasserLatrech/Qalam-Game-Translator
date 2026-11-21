@@ -121,10 +121,12 @@ export function areDialoguesSameActiveLine(activeBody: string, incomingBody: str
 
   const activeCompact = activeCanon.replace(/\s+/g, '');
   const incomingCompact = incomingCanon.replace(/\s+/g, '');
-  // Never suppress a genuinely growing typewriter completion
+  // Never suppress a genuinely growing typewriter completion or added second sentence
   if (
-    incomingCompact.length > activeCompact.length + 3 &&
-    isDialoguePrefixExtension(activeBody, incomingBody)
+    (incomingCompact.length > activeCompact.length + 3 &&
+      isDialoguePrefixExtension(activeBody, incomingBody)) ||
+    (incomingWords.length >= activeWords.length + 2 &&
+      incomingCompact.length >= activeCompact.length + 6)
   ) {
     return false;
   }
@@ -167,7 +169,18 @@ export function isDialoguePrefixExtension(shorterBody: string, longerBody: strin
     return false;
   }
   const probeLen = Math.max(6, Math.min(shortCompact.length - 1, 18));
-  return longCompact.startsWith(shortCompact.slice(0, probeLen));
+  if (longCompact.startsWith(shortCompact.slice(0, probeLen))) {
+    return true;
+  }
+  // Tolerate 1-2 OCR char wobbles inside the shared opening when several trailing words appeared
+  if (longCompact.length >= shortCompact.length + 5) {
+    const cmpLen = Math.min(shortCompact.length, longCompact.length);
+    return (
+      computeBigramDiceSimilarity(shortCompact.slice(0, cmpLen), longCompact.slice(0, cmpLen)) >=
+      0.82
+    );
+  }
+  return false;
 }
 
 /**
