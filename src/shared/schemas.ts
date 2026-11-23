@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AppSettings } from './types';
+import type { AppSettings, LicenseState } from './types';
 
 export const OLLAMA_CLOUD_KEY_RX = /^[0-9a-f]{32}\.[A-Za-z0-9_-]{16,}$/i;
 
@@ -94,6 +94,40 @@ export const GlossaryEntrySchema = z.object({
   genderHint: z.enum(['male', 'female', 'neutral']).optional()
 });
 
+export const GameProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(60),
+  gameGenre: GameGenrePresetSchema.default('general'),
+  sourceLanguage: SourceOcrLanguageSchema.default('auto'),
+  arabicStyle: ArabicStyleModeSchema.default('cinematic_fusha'),
+  captureRegion: CaptureRegionSchema.nullable().default(null),
+  overlayBounds: OverlayBoundsSchema.nullable().default(null),
+  updatedAt: z.number().nonnegative().default(0)
+});
+
+export const LicensePlanTierSchema = z.enum(['free', 'pro']);
+export const LicenseProviderIdSchema = z.enum(['lemonsqueezy', 'gumroad', 'custom_gateway']);
+
+export const LicenseStateSchema = z.object({
+  tier: LicensePlanTierSchema.default('free'),
+  provider: LicenseProviderIdSchema.nullable().default(null),
+  status: z.enum(['inactive', 'active', 'expired', 'invalid']).default('inactive'),
+  licenseKeyMasked: z.string().default(''),
+  instanceId: z.string().default(''),
+  customerLabel: z.string().default(''),
+  verifiedAt: z.number().nullable().default(null)
+});
+
+export const DEFAULT_LICENSE_STATE: LicenseState = {
+  tier: 'free',
+  provider: null,
+  status: 'inactive',
+  licenseKeyMasked: '',
+  instanceId: '',
+  customerLabel: '',
+  verifiedAt: null
+};
+
 export const AiStructuredPayloadSchema = z.object({
   hasDialogue: z.boolean().default(true),
   kind: z.enum(['dialogue', 'choices', 'system', 'lore']).default('dialogue'),
@@ -128,6 +162,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   overlayBounds: null,
   overlayVisible: true,
   overlayLocked: true,
+  onboardingDismissed: false,
+  activeProfileId: null,
+  profiles: [],
+  license: DEFAULT_LICENSE_STATE,
   credentials: {
     geminiApiKey: '',
     geminiModel: 'gemini-2.5-flash',
@@ -155,7 +193,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     balanceLines: true,
     maxCharsPerLine: 52,
     excludeOverlayFromCapture: true,
-    uiZoom: 1.25
+    uiZoom: 1.0
   },
   voice: {
     enabled: true,
@@ -186,6 +224,10 @@ export const AppSettingsSchema = z.object({
   overlayBounds: OverlayBoundsSchema.nullable().default(null),
   overlayVisible: z.boolean().default(true),
   overlayLocked: z.boolean().default(true),
+  onboardingDismissed: z.boolean().default(false),
+  activeProfileId: z.string().nullable().default(null),
+  profiles: z.array(GameProfileSchema).default([]),
+  license: LicenseStateSchema.default(DEFAULT_LICENSE_STATE),
   credentials: z
     .object({
       geminiApiKey: z.string().default(''),
@@ -216,7 +258,7 @@ export const AppSettingsSchema = z.object({
       balanceLines: z.boolean().default(true),
       maxCharsPerLine: z.number().min(28).max(110).default(52),
       excludeOverlayFromCapture: z.boolean().default(true),
-      uiZoom: z.number().min(0.85).max(1.65).default(1.25)
+      uiZoom: z.number().min(0.85).max(1.65).default(1.0)
     })
     .default(DEFAULT_APP_SETTINGS.appearance),
   voice: z

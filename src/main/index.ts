@@ -1,11 +1,19 @@
-import { app, globalShortcut, ipcMain, Menu, nativeImage, Tray } from 'electron';
+import { app, dialog, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AppError } from '../application/ports';
 import { TranslationService } from '../application/translationService';
 import { canonicalizeArabicForDedup } from '../domain/dialogueExtractor';
+import {
+  countExportableDialogueItems,
+  formatDialogueHistoryAsSrt,
+  formatDialogueHistoryAsTxt,
+  parseGlossaryPackJson,
+  serializeGlossaryPackJson
+} from '../domain/transcriptExporter';
 import { ElectronScreenCapture } from '../infrastructure/capture/electronScreenCapture';
+import { LicenseClient } from '../infrastructure/licensing/licenseClient';
 import { WindowsNativeOcr } from '../infrastructure/ocr/windowsNativeOcr';
 import { GeminiProvider } from '../infrastructure/providers/geminiProvider';
 import { createStandardOpenAiCompatProviders } from '../infrastructure/providers/openaiCompatProvider';
@@ -18,10 +26,15 @@ import {
   prepareArabicSpeechText,
   splitArabicIntoSmoothClauses
 } from '../infrastructure/tts/arabicNeuralTts';
+import {
+  resolveMonetizationConfig,
+  toPublicMonetizationStatus
+} from '../shared/monetization';
 import type {
   ApiResponse,
   AppSettings,
   CaptureRegion,
+  HotkeyConfig,
   SampleSceneInput,
   VoiceAudioPayload
 } from '../shared/types';
@@ -39,7 +52,7 @@ app.commandLine.appendSwitch(
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Keep V8 heap, GPU shader cache & disk cache ultra-compact so PC gaming RAM/VRAM stay free!
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
-app.commandLine.appendSwitch('disk-cache-size', '2097152');
+app.commandLine.appendSwitch('disk-cache-size', '8388608');
 app.commandLine.appendSwitch('gpu-program-cache-size-kb', '2048');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
@@ -72,6 +85,7 @@ let lastSpokenVoiceId = '';
 let lastSpokenAt = 0;
 let lastSpokenUtteranceId = '';
 let lastTraySignature = '';
+let hotkeyConflicts: Array<keyof HotkeyConfig> = [];
 
 function resetSpokenSpeechMemory(): void {
   lastSpokenArabicCanon = '';
@@ -133,10 +147,10 @@ function resolveResourcePath(fileName: string): string {
 
 function toErrorResponse(err: unknown): { code: string; message: string } {
   if (err instanceof AppError) {
-    return { code: err.code, message: `${err.messageAr} (${err.message})` };
+    return { code: err.code, message: err.messageAr };
   }
   if (err instanceof Error) {
-    return { code: 'INTERNAL_ERROR', message: err.message };
+    return { code: 'INTERNAL_ERROR', message: 'حدث خطأ غير متوقع — أعد المحاولة مجدداً' };
   }
   return { code: 'UNKNOWN_ERROR', message: 'حدث خطأ غير متوقع' };
 }
@@ -237,7 +251,7 @@ async function speakArabicLine(
   return true;
 }
 
-function restartWatchLoop(): void {
+function restartWatchLoop(runImmediate = false): void {
   if (watchTimer) {
     clearTimeout(watchTimer);
     watchTimer = null;
@@ -248,7 +262,7 @@ function restartWatchLoop(): void {
   const initialWatch = service.getWatchLoopState();
   if (!initialWatch.isAutoWatching) return;
 
-  const scheduleNext = () => {
+  const scheduleNext = (overrideDelayMs?: number) => {
     if (!service) {
       watchTimer = null;
       return;
@@ -259,24 +273,34 @@ function restartWatchLoop(): void {
       return;
     }
     const baseMs = Math.max(200, watch.watchIntervalMs);
-    // Brief 95ms probe while printing; calm adaptive idle backoff (560ms -> 850ms) keeps game GPU/DWM silky smooth
+    const adaptive = service.getWatchAdaptiveState();
+    const fastStabilizing =
+      watch.overlayStatus === 'stabilizing' ||
+      (adaptive.isStabilizing && adaptive.consecutiveEmptyTriggers < 2);
+    // Brief 95ms probe while stabilizing; calm adaptive idle backoff (560ms -> 850ms) keeps game GPU/DWM silky smooth
     const delayMs =
-      watch.overlayStatus === 'stabilizing'
-        ? 95
-        : idleTicks >= 22
-          ? Math.max(baseMs, 850)
-          : idleTicks >= 10
-            ? Math.max(baseMs, 560)
-            : baseMs;
+      overrideDelayMs !== undefined
+        ? overrideDelayMs
+        : fastStabilizing
+          ? 95
+          : idleTicks >= 22
+            ? Math.max(baseMs, 850)
+            : idleTicks >= 10
+              ? Math.max(baseMs, 560)
+              : baseMs;
 
     watchTimer = setTimeout(async () => {
       const hadActivity = (await service?.pollAutoWatchTick()) ?? false;
-      idleTicks = hadActivity ? 0 : Math.min(35, idleTicks + 1);
+      const postAdaptive = service?.getWatchAdaptiveState();
+      const keepHot =
+        hadActivity ||
+        Boolean(postAdaptive?.isStabilizing && postAdaptive.consecutiveEmptyTriggers < 2);
+      idleTicks = keepHot ? 0 : Math.min(35, idleTicks + 1);
       scheduleNext();
     }, delayMs);
   };
 
-  scheduleNext();
+  scheduleNext(runImmediate ? 25 : undefined);
 }
 
 function refreshTrayMenu(): void {
@@ -318,7 +342,10 @@ function refreshTrayMenu(): void {
         if (!service) return;
         const next = !service.getWatchLoopState().isAutoWatching;
         service.setAutoWatchingState(next);
-        restartWatchLoop();
+        restartWatchLoop(next);
+        if (next) {
+          void service.translateCurrentScreen(true).catch(() => undefined);
+        }
       }
     },
     {
@@ -370,40 +397,58 @@ function setupSystemTray(iconPath: string): void {
 }
 
 async function runManualTranslationWithCloak() {
-  if (!service || !screenCapture || !windowManager) {
+  if (!service || !screenCapture || !nativeOcr || !windowManager) {
     throw new Error('Not ready');
   }
-  // Cloak ControlDeck briefly during pixel grab so Qalam captures the game behind it
-  screenCapture.setManualCloakHook(() =>
-    windowManager!.temporarilyCloakDeckForCapture()
-  );
+  const region = service.getSettings().captureRegion;
+  // Cloak ControlDeck strictly around pixel capture (~42ms) — NEVER during the AI HTTP round-trip!
+  const cloakHook = () => windowManager!.temporarilyCloakDeckForCapture(region);
+  screenCapture.setManualCloakHook(cloakHook);
+  nativeOcr.setManualCloakHook(cloakHook);
   try {
-    return await screenCapture.runWithManualCloakIfSet(() =>
-      service!.translateCurrentScreen(false)
-    );
+    return await service.translateCurrentScreen(false);
   } finally {
     screenCapture.setManualCloakHook(null);
+    nativeOcr.setManualCloakHook(null);
   }
 }
 
 function registerGlobalHotkeys(settings: AppSettings): void {
   globalShortcut.unregisterAll();
+  const nextConflicts: Array<keyof HotkeyConfig> = [];
+  const seenAccelerators = new Set<string>(['alt+d']);
 
-  const tryReg = (accel: string, fn: () => void) => {
+  const tryReg = (keyName: keyof HotkeyConfig | 'openDeck', accel: string, fn: () => void) => {
     const trimmed = accel.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      if (keyName !== 'openDeck') nextConflicts.push(keyName);
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    if (keyName !== 'openDeck') {
+      if (seenAccelerators.has(lower)) {
+        nextConflicts.push(keyName);
+        return;
+      }
+      seenAccelerators.add(lower);
+    }
     try {
-      globalShortcut.register(trimmed, fn);
+      const ok = globalShortcut.register(trimmed, fn);
+      if (!ok && keyName !== 'openDeck') {
+        nextConflicts.push(keyName);
+      }
     } catch {
-      // Ignore invalid hotkey syntax without crashing
+      if (keyName !== 'openDeck') {
+        nextConflicts.push(keyName);
+      }
     }
   };
 
-  tryReg(settings.hotkeys.translateOnce, () => {
+  tryReg('translateOnce', settings.hotkeys.translateOnce, () => {
     void runManualTranslationWithCloak().catch(() => undefined);
   });
 
-  tryReg(settings.hotkeys.toggleAutoWatch, () => {
+  tryReg('toggleAutoWatch', settings.hotkeys.toggleAutoWatch, () => {
     if (!service) return;
     const next = !service.getSnapshot().isAutoWatching;
     service.setAutoWatchingState(next);
@@ -413,19 +458,25 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     }
   });
 
-  tryReg(settings.hotkeys.selectRegion, () => {
+  tryReg('selectRegion', settings.hotkeys.selectRegion, () => {
     void windowManager?.openRegionSelectorWindow();
   });
 
-  tryReg(settings.hotkeys.toggleOverlayLock, () => {
+  tryReg('toggleOverlayLock', settings.hotkeys.toggleOverlayLock, () => {
     if (!service || !windowManager) return;
-    const nextLocked = !service.getSettings().overlayLocked;
-    void service.updateSettings({ overlayLocked: nextLocked }).then((updated) => {
-      windowManager?.applyOverlaySettings(updated);
-    });
+    const curr = service.getSettings();
+    const nextLocked = !curr.overlayLocked;
+    void service
+      .updateSettings({
+        overlayLocked: nextLocked,
+        ...(!nextLocked && !curr.overlayVisible ? { overlayVisible: true } : {})
+      })
+      .then((updated) => {
+        windowManager?.applyOverlaySettings(updated);
+      });
   });
 
-  tryReg(settings.hotkeys.toggleOverlayVisible, () => {
+  tryReg('toggleOverlayVisible', settings.hotkeys.toggleOverlayVisible, () => {
     if (!service || !windowManager) return;
     const nextVis = !service.getSettings().overlayVisible;
     void service.updateSettings({ overlayVisible: nextVis }).then((updated) => {
@@ -433,7 +484,7 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     });
   });
 
-  tryReg(settings.hotkeys.toggleVoice, () => {
+  tryReg('toggleVoice', settings.hotkeys.toggleVoice, () => {
     if (!service) return;
     const currVoice = service.getSettings().voice;
     const nextEnabled = !currVoice.enabled;
@@ -447,9 +498,11 @@ function registerGlobalHotkeys(settings: AppSettings): void {
     });
   });
 
-  tryReg('Alt+D', () => {
+  tryReg('openDeck', 'Alt+D', () => {
     windowManager?.createControlDeckWindow(service?.getSettings().appearance.uiZoom);
   });
+
+  hotkeyConflicts = nextConflicts;
 }
 
 function wireIpcHandlers(): void {
@@ -475,11 +528,15 @@ function wireIpcHandlers(): void {
         }
         if (patch.hotkeys) {
           registerGlobalHotkeys(updated);
+          windowManager.broadcast('qalam:snapshot-updated', service.getSnapshot());
         }
         if (patch.watchIntervalMs !== undefined) {
           restartWatchLoop();
         }
-        if (patch.activeProvider !== undefined || patch.credentials !== undefined) {
+        if (
+          (patch.activeProvider !== undefined || patch.credentials !== undefined) &&
+          !service.getWatchLoopState().isAutoWatching
+        ) {
           const openKeys = resolveRuntimeOpenKeys(updated);
           if (
             openKeys.openrouterKey ||
@@ -512,7 +569,10 @@ function wireIpcHandlers(): void {
       if (!service) throw new Error('Not ready');
       const next = !service.getSnapshot().isAutoWatching;
       service.setAutoWatchingState(next);
-      restartWatchLoop();
+      restartWatchLoop(next);
+      if (next) {
+        void service.translateCurrentScreen(true).catch(() => undefined);
+      }
       return { success: true, data: next };
     } catch (err) {
       return { success: false, error: toErrorResponse(err) };
@@ -563,8 +623,12 @@ function wireIpcHandlers(): void {
   ipcMain.handle('qalam:toggle-overlay-lock', async (): Promise<ApiResponse<boolean>> => {
     try {
       if (!service || !windowManager) throw new Error('Not ready');
-      const nextLocked = !service.getSettings().overlayLocked;
-      const updated = await service.updateSettings({ overlayLocked: nextLocked });
+      const curr = service.getSettings();
+      const nextLocked = !curr.overlayLocked;
+      const updated = await service.updateSettings({
+        overlayLocked: nextLocked,
+        ...(!nextLocked && !curr.overlayVisible ? { overlayVisible: true } : {})
+      });
       windowManager.applyOverlaySettings(updated);
       return { success: true, data: nextLocked };
     } catch (err) {
@@ -640,6 +704,239 @@ function wireIpcHandlers(): void {
       return { success: false, error: toErrorResponse(err) };
     }
   });
+
+  ipcMain.handle('qalam:save-profile', async (_e, name: string) => {
+    try {
+      if (!service) throw new Error('Not ready');
+      const profile = await service.saveCurrentAsProfile(String(name ?? ''));
+      return { success: true, data: profile };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle('qalam:load-profile', async (_e, profileId: string) => {
+    try {
+      if (!service || !windowManager) throw new Error('Not ready');
+      const updated = await service.applyProfile(String(profileId ?? ''));
+      windowManager.applyOverlaySettings(updated);
+      return { success: true, data: updated };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle('qalam:delete-profile', async (_e, profileId: string) => {
+    try {
+      if (!service) throw new Error('Not ready');
+      const updated = await service.deleteProfile(String(profileId ?? ''));
+      return { success: true, data: updated };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle(
+    'qalam:export-history',
+    async (
+      _e,
+      format: 'txt' | 'srt'
+    ): Promise<ApiResponse<{ filePath: string; count: number }>> => {
+      try {
+        if (!service) throw new Error('Not ready');
+        if (!service.hasProFeatures()) {
+          throw new AppError(
+            'Transcript export requires Qalam Pro',
+            'PRO_REQUIRED',
+            'تصدير سجل الحوارات (.txt / .srt) متاح في باقة «قَلَم بلس»'
+          );
+        }
+        const history = service.getHistory();
+        const content =
+          format === 'srt'
+            ? formatDialogueHistoryAsSrt(history)
+            : formatDialogueHistoryAsTxt(history);
+        if (!content.trim()) {
+          throw new AppError(
+            'History is empty',
+            'EMPTY_HISTORY',
+            'لا توجد حوارات مترجمة في هذه الجلسة لتصديرها بعد'
+          );
+        }
+
+        const ext = format === 'srt' ? 'srt' : 'txt';
+        const parentWin = windowManager?.getDeckWindow();
+        const dialogOpts: Electron.SaveDialogOptions = {
+          title: 'حفظ سجل الحوارات المترجمة',
+          defaultPath: path.join(app.getPath('documents'), `qalam-dialogue-${Date.now()}.${ext}`),
+          filters: [
+            format === 'srt'
+              ? { name: 'SubRip Subtitles (*.srt)', extensions: ['srt'] }
+              : { name: 'Text Transcript (*.txt)', extensions: ['txt'] }
+          ]
+        };
+        const chosen = parentWin
+          ? await dialog.showSaveDialog(parentWin, dialogOpts)
+          : await dialog.showSaveDialog(dialogOpts);
+        if (chosen.canceled || !chosen.filePath) {
+          return { success: false, error: { code: 'CANCELLED', message: '' } };
+        }
+        const exportedCount = countExportableDialogueItems(history);
+        await fs.promises.writeFile(chosen.filePath, `\uFEFF${content}`, 'utf-8');
+        return { success: true, data: { filePath: chosen.filePath, count: exportedCount } };
+      } catch (err) {
+        return { success: false, error: toErrorResponse(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'qalam:export-glossary',
+    async (): Promise<ApiResponse<{ filePath: string; count: number }>> => {
+      try {
+        if (!service) throw new Error('Not ready');
+        if (!service.hasProFeatures()) {
+          throw new AppError(
+            'Glossary pack export requires Qalam Pro',
+            'PRO_REQUIRED',
+            'تصدير حِزم قاموس الأسماء متاح في باقة «قَلَم بلس»'
+          );
+        }
+        const entries = service.getSettings().glossary;
+        if (entries.length === 0) {
+          throw new AppError(
+            'Glossary is empty',
+            'EMPTY_GLOSSARY',
+            'أضف اسماً واحداً على الأقل قبل التصدير'
+          );
+        }
+        const parentWin = windowManager?.getDeckWindow();
+        const dialogOpts: Electron.SaveDialogOptions = {
+          title: 'تصدير قاموس أسماء اللعبة',
+          defaultPath: path.join(app.getPath('documents'), 'qalam-glossary.json'),
+          filters: [{ name: 'Qalam Glossary (*.json)', extensions: ['json'] }]
+        };
+        const chosen = parentWin
+          ? await dialog.showSaveDialog(parentWin, dialogOpts)
+          : await dialog.showSaveDialog(dialogOpts);
+        if (chosen.canceled || !chosen.filePath) {
+          return { success: false, error: { code: 'CANCELLED', message: '' } };
+        }
+        await fs.promises.writeFile(
+          chosen.filePath,
+          serializeGlossaryPackJson(entries),
+          'utf-8'
+        );
+        return { success: true, data: { filePath: chosen.filePath, count: entries.length } };
+      } catch (err) {
+        return { success: false, error: toErrorResponse(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'qalam:import-glossary',
+    async (): Promise<ApiResponse<{ added: number; total: number }>> => {
+      try {
+        if (!service) throw new Error('Not ready');
+        if (!service.hasProFeatures()) {
+          throw new AppError(
+            'Glossary pack import requires Qalam Pro',
+            'PRO_REQUIRED',
+            'استيراد حِزم قاموس الأسماء متاح في باقة «قَلَم بلس»'
+          );
+        }
+        const parentWin = windowManager?.getDeckWindow();
+        const dialogOpts: Electron.OpenDialogOptions = {
+          title: 'اختيار ملف قاموس الأسماء',
+          properties: ['openFile'],
+          filters: [{ name: 'حزمة قاموس قَلَم', extensions: ['json'] }]
+        };
+        const chosen = parentWin
+          ? await dialog.showOpenDialog(parentWin, dialogOpts)
+          : await dialog.showOpenDialog(dialogOpts);
+        if (chosen.canceled || chosen.filePaths.length === 0) {
+          return { success: false, error: { code: 'CANCELLED', message: '' } };
+        }
+        const fileStat = await fs.promises.stat(chosen.filePaths[0]);
+        if (fileStat.size > 2 * 1024 * 1024) {
+          throw new AppError(
+            'Glossary file exceeds 2MB limit',
+            'GLOSSARY_FILE_TOO_LARGE',
+            'ملف القاموس كبير جداً — يرجى اختيار حزمة قاموس صالحة من قَلَم'
+          );
+        }
+        const raw = await fs.promises.readFile(chosen.filePaths[0], 'utf-8');
+        let parsedEntries;
+        try {
+          parsedEntries = parseGlossaryPackJson(raw);
+        } catch {
+          throw new AppError(
+            'Malformed glossary JSON',
+            'INVALID_GLOSSARY_FILE',
+            'ملف القاموس غير صالح — تأكد أنه ملف قاموس مُصدَّر من قَلَم'
+          );
+        }
+        if (parsedEntries.length === 0) {
+          throw new AppError(
+            'Glossary pack contains no entries',
+            'EMPTY_GLOSSARY_PACK',
+            'لم يُعثر على أي أسماء صالحة داخل هذا الملف'
+          );
+        }
+        const res = await service.importGlossaryEntries(parsedEntries);
+        return { success: true, data: res };
+      } catch (err) {
+        return { success: false, error: toErrorResponse(err) };
+      }
+    }
+  );
+
+  ipcMain.handle('qalam:activate-license', async (_e, licenseKey: string) => {
+    try {
+      if (!service) throw new Error('Not ready');
+      const next = await service.activateLicense(String(licenseKey ?? ''));
+      return { success: true, data: next };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle('qalam:deactivate-license', async () => {
+    try {
+      if (!service) throw new Error('Not ready');
+      const next = await service.deactivateLicense();
+      return { success: true, data: next };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle('qalam:open-external', async (_e, rawUrl: string): Promise<ApiResponse<boolean>> => {
+    try {
+      const parsed = new URL(String(rawUrl ?? '').trim());
+      if (parsed.protocol !== 'https:') {
+        throw new AppError(
+          'Only HTTPS URLs are permitted',
+          'INVALID_URL',
+          'الرابط غير مدعوم'
+        );
+      }
+      await shell.openExternal(parsed.toString());
+      return { success: true, data: true };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
+
+  ipcMain.handle('qalam:minimize-deck', (): ApiResponse<boolean> => {
+    try {
+      windowManager?.minimizeDeckWindow();
+      return { success: true, data: true };
+    } catch (err) {
+      return { success: false, error: toErrorResponse(err) };
+    }
+  });
 }
 
 async function bootstrap(): Promise<void> {
@@ -651,8 +948,9 @@ async function bootstrap(): Promise<void> {
   const configStore = new JsonConfigStore(userDataDir);
   nativeOcr = new WindowsNativeOcr(ocrScriptPath);
   ttsEngine = new ArabicNeuralTts();
-  screenCapture = new ElectronScreenCapture((x, y, w, h) =>
-    nativeOcr!.captureScreenRegionPng(x, y, w, h)
+  screenCapture = new ElectronScreenCapture(
+    (x, y, w, h) => nativeOcr!.captureScreenRegionPng(x, y, w, h),
+    (region) => nativeOcr!.probeScreenRegionGrid(region)
   );
   nativeOcr.setPhysicalRegionResolver((r) => screenCapture!.getPhysicalCaptureBounds(r));
 
@@ -665,12 +963,18 @@ async function bootstrap(): Promise<void> {
     quickFree
   ];
 
+  const monetizationCfg = resolveMonetizationConfig();
+  const licenseClient = new LicenseClient({ config: monetizationCfg });
+
   service = new TranslationService(
     configStore,
     screenCapture,
     nativeOcr,
     providers,
-    (s) => openGpt.getRuntimeStatus(s)
+    (s) => openGpt.getRuntimeStatus(s),
+    licenseClient,
+    () => toPublicMonetizationStatus(monetizationCfg),
+    () => hotkeyConflicts
   );
   await service.initialize();
   void openGpt
@@ -732,10 +1036,10 @@ async function bootstrap(): Promise<void> {
   wireIpcHandlers();
 
   const currentSettings = service.getSettings();
+  registerGlobalHotkeys(currentSettings);
   windowManager.createControlDeckWindow(currentSettings.appearance.uiZoom);
   windowManager.createOrUpdateOverlayWindow(currentSettings);
   setupSystemTray(iconPath);
-  registerGlobalHotkeys(currentSettings);
   // Zero idle prewarm bloat: RegionSelector, PowerShell OCR, and Edge TTS socket spin up lazily only when actually needed!
 }
 

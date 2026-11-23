@@ -1,28 +1,38 @@
 import React from 'react';
-import { Cpu, Minus, Plus, Settings2 } from 'lucide-react';
+import { HelpCircle, HeartHandshake, Minus, Plus, Settings2, Sparkles } from 'lucide-react';
 
 interface DeckTopBarProps {
   isAutoWatching: boolean;
-  engineLabel: string;
+  engineChipLabel: string;
+  isProActive: boolean;
+  hasLiveStoreLinks: boolean;
+  guideVisible: boolean;
   zoomPercent: number;
   onAdjustZoom: (delta: number) => void;
   onResetZoom: () => void;
-  onOpenProviders: () => void;
-  onOpenAdvanced: () => void;
+  onToggleGuide: () => void;
+  onOpenQuality: () => void;
+  onOpenSupport: () => void;
+  onOpenSettings: () => void;
 }
 
 /**
- * Fixed 56px studio top bar displaying identity, live status, engine chip,
- * UI zoom stepper, and settings modal trigger.
+ * Clean 48px studio top bar showing live status, friendly mode badge,
+ * optional Support/Pro entry, quick guide toggle, zoom stepper, and settings.
  */
 export const DeckTopBar: React.FC<DeckTopBarProps> = ({
   isAutoWatching,
-  engineLabel,
+  engineChipLabel,
+  isProActive,
+  hasLiveStoreLinks,
+  guideVisible,
   zoomPercent,
   onAdjustZoom,
   onResetZoom,
-  onOpenProviders,
-  onOpenAdvanced
+  onToggleGuide,
+  onOpenQuality,
+  onOpenSupport,
+  onOpenSettings
 }) => (
   <header className="deck-topbar">
     <div className="deck-topbar-group">
@@ -37,7 +47,7 @@ export const DeckTopBar: React.FC<DeckTopBarProps> = ({
         {isAutoWatching && (
           <span className="live-dot" style={{ background: 'var(--accent-live)' }} />
         )}
-        <span>{isAutoWatching ? 'المراقبة التلقائية شغّالة' : 'جاهز للترجمة'}</span>
+        <span>{isAutoWatching ? 'يراقب اللعبة الآن' : 'جاهز للترجمة'}</span>
       </span>
     </div>
 
@@ -45,11 +55,33 @@ export const DeckTopBar: React.FC<DeckTopBarProps> = ({
       <button
         type="button"
         className="deck-engine-chip"
-        onClick={onOpenProviders}
-        title="تغيير محرّك الترجمة أو مفاتيح الذكاء الاصطناعي"
+        onClick={onOpenQuality}
+        title="تغيير وضع جودة الترجمة أو إضافة مفتاح مجاني"
       >
-        <Cpu size={14} />
-        <bdi dir="auto">{engineLabel}</bdi>
+        <Sparkles size={14} />
+        <bdi dir="auto">{engineChipLabel}</bdi>
+      </button>
+
+      <button
+        type="button"
+        className={`deck-support-chip ${isProActive ? 'deck-support-chip--pro' : ''}`}
+        onClick={onOpenSupport}
+        title="مزايا قَلَم بلس ودعم تطوير البرنامج"
+      >
+        <HeartHandshake size={14} />
+        <span>
+          {isProActive ? 'قَلَم بلس ✓' : hasLiveStoreLinks ? 'دعم قَلَم / بلس' : 'قَلَم بلس والدعم'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className={`ag-btn ag-btn-ghost deck-help-btn ${guideVisible ? 'active' : ''}`}
+        onClick={onToggleGuide}
+        title="عرض خطوات البدء السريع ونصيحة شاشة اللعبة"
+      >
+        <HelpCircle size={15} />
+        <span>دليل البدء</span>
       </button>
 
       <div className="deck-zoom-stepper" title="تكبير أو تصغير واجهة البرنامج">
@@ -65,7 +97,7 @@ export const DeckTopBar: React.FC<DeckTopBarProps> = ({
           type="button"
           onClick={onResetZoom}
           className="deck-zoom-readout mono-ltr"
-          title="إعادة التكبير الافتراضي (125%)"
+          title="إعادة التكبير الافتراضي (100%)"
         >
           {zoomPercent}%
         </button>
@@ -79,9 +111,9 @@ export const DeckTopBar: React.FC<DeckTopBarProps> = ({
         </button>
       </div>
 
-      <button type="button" className="ag-btn" onClick={onOpenAdvanced}>
+      <button type="button" className="ag-btn" onClick={onOpenSettings}>
         <Settings2 size={16} />
-        <span>الإعدادات المتقدمة</span>
+        <span>الإعدادات</span>
       </button>
     </div>
   </header>

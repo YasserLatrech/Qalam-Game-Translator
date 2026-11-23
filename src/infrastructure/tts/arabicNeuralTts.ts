@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
+import { AppError } from '../../application/ports';
 import type { ArabicVoiceId, TranslatedChoice, VoiceSettings } from '../../shared/types';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
@@ -770,14 +771,22 @@ export class ArabicNeuralTts {
         return result;
       }
     } catch {
-      const fallbackMp3 = await this.synthesizeGoogleFallbackMp3(cleaned);
-      if (fallbackMp3.length > 0) {
-        const result: SynthesizedSpeechResult = {
-          audioBase64: fallbackMp3.toString('base64'),
-          mimeType: 'audio/mpeg'
-        };
-        this.putCache(cacheKey, result);
-        return result;
+      try {
+        const fallbackMp3 = await this.synthesizeGoogleFallbackMp3(cleaned);
+        if (fallbackMp3.length > 0) {
+          const result: SynthesizedSpeechResult = {
+            audioBase64: fallbackMp3.toString('base64'),
+            mimeType: 'audio/mpeg'
+          };
+          this.putCache(cacheKey, result);
+          return result;
+        }
+      } catch (err) {
+        throw new AppError(
+          err instanceof Error ? err.message : 'TTS network unavailable',
+          'TTS_NETWORK_ERROR',
+          'تعذر تشغيل الصوت العربي — تأكد من اتصالك بالإنترنت وحاول مجدداً'
+        );
       }
     }
 

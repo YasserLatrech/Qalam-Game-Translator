@@ -1,9 +1,20 @@
+import crypto from 'node:crypto';
 import type { AiStructuredPayload } from '../shared/schemas';
-import { DEFAULT_APP_SETTINGS } from '../shared/schemas';
+import { DEFAULT_APP_SETTINGS, DEFAULT_LICENSE_STATE } from '../shared/schemas';
+import {
+  canSaveProfileAtLimit,
+  FREE_PROFILE_LIMIT,
+  hasProEntitlement
+} from '../shared/monetization';
 import type {
   AiProviderId,
   AppSettings,
   DialogueTranslation,
+  GameProfile,
+  GlossaryEntry,
+  HotkeyConfig,
+  LicenseState,
+  MonetizationPublicStatus,
   OpenGptStatusInfo,
   OverlayTranslationState,
   RuntimeSnapshot,
@@ -37,6 +48,7 @@ import {
   AppError,
   type AiTranslatorPort,
   type ConfigStorePort,
+  type LicenseVerifierPort,
   type LocalOcrPort,
   type ScreenCapturePort
 } from './ports';
@@ -54,6 +66,8 @@ interface PassOutcome {
   fastRepeat?: DialogueTranslation;
 }
 
+const MAX_SESSION_HISTORY = 250;
+
 /**
  * Core application use-case orchestrator uniting screen stabilization, AI Vision/OCR
  * routing, context memory caching, subtitle deduplication, and audio triggers.
@@ -62,11 +76,15 @@ export class TranslationService {
   private settings: AppSettings = DEFAULT_APP_SETTINGS;
   private overlayState: OverlayTranslationState = { status: 'idle', current: null };
   private history: DialogueTranslation[] = [];
+  private cachedHistoryClone: DialogueTranslation[] = [];
+  private historyDirty = false;
   private lastCaptureDataUrl: string | null = null;
   private isAutoWatching = false;
   private isBusyTranslating = false;
   private runGeneration = 0;
   private visionCooldownUntil = 0;
+  private consecutiveEmptyTriggers = 0;
+  private emptyCeilingSkips = 0;
 
   private readonly memory = new DialogueContextMemory(8, 120);
   private readonly stability = new FrameStabilityDetector({
@@ -86,7 +104,10 @@ export class TranslationService {
     private readonly screenCapture: ScreenCapturePort,
     localOcr: LocalOcrPort,
     providers: AiTranslatorPort[],
-    private readonly openGptStatusResolver?: (settings: AppSettings) => OpenGptStatusInfo
+    private readonly openGptStatusResolver?: (settings: AppSettings) => OpenGptStatusInfo,
+    private readonly licenseVerifier?: LicenseVerifierPort,
+    private readonly monetizationResolver?: () => MonetizationPublicStatus,
+    private readonly hotkeyConflictsResolver?: () => Array<keyof HotkeyConfig>
   ) {
     this.stabilizer = new TypewriterStabilizer(screenCapture, localOcr, this.stability);
     for (const p of providers) {
@@ -127,13 +148,24 @@ export class TranslationService {
     };
   }
 
-  private clearActiveDialogue(): void {
+  private clearActiveDialogue(countAsEmptyTrigger = false): void {
+    if (countAsEmptyTrigger) {
+      this.consecutiveEmptyTriggers = Math.min(20, this.consecutiveEmptyTriggers + 1);
+    }
     this.dedupGate.clearActiveOnly();
     this.overlayState = { status: 'idle', current: null };
     this.notify();
     for (const cb of this.dialogueClearedListeners) {
       cb();
     }
+  }
+
+  private getHistoryClone(): DialogueTranslation[] {
+    if (this.historyDirty) {
+      this.cachedHistoryClone = structuredClone(this.history);
+      this.historyDirty = false;
+    }
+    return this.cachedHistoryClone;
   }
 
   private notify(): void {
@@ -148,12 +180,22 @@ export class TranslationService {
       settings: structuredClone(this.settings),
       isAutoWatching: this.isAutoWatching,
       overlayState: structuredClone(this.overlayState),
-      history: structuredClone(this.history),
+      history: this.getHistoryClone(),
       lastCaptureDataUrl: this.lastCaptureDataUrl,
       openGptStatus: this.openGptStatusResolver
         ? this.openGptStatusResolver(this.settings)
-        : undefined
+        : undefined,
+      monetization: this.monetizationResolver ? this.monetizationResolver() : undefined,
+      hotkeyConflicts: this.hotkeyConflictsResolver ? this.hotkeyConflictsResolver() : undefined
     };
+  }
+
+  public hasProFeatures(): boolean {
+    return hasProEntitlement(this.settings.license);
+  }
+
+  public getHistory(): DialogueTranslation[] {
+    return structuredClone(this.history);
   }
 
   public getSettings(): AppSettings {
@@ -169,6 +211,16 @@ export class TranslationService {
       isAutoWatching: this.isAutoWatching,
       watchIntervalMs: this.settings.watchIntervalMs,
       overlayStatus: this.overlayState.status
+    };
+  }
+
+  public getWatchAdaptiveState(): {
+    isStabilizing: boolean;
+    consecutiveEmptyTriggers: number;
+  } {
+    return {
+      isStabilizing: this.stability.isActivelyStabilizing(),
+      consecutiveEmptyTriggers: this.consecutiveEmptyTriggers
     };
   }
 
@@ -209,7 +261,9 @@ export class TranslationService {
         ...this.settings.hotkeys,
         ...(resolvedPatch.hotkeys ?? {})
       },
-      glossary: resolvedPatch.glossary ?? this.settings.glossary
+      glossary: resolvedPatch.glossary ?? this.settings.glossary,
+      profiles: resolvedPatch.profiles ?? this.settings.profiles ?? [],
+      license: resolvedPatch.license ?? this.settings.license ?? DEFAULT_LICENSE_STATE
     };
 
     if (providerChanged || credentialsChanged) {
@@ -221,6 +275,8 @@ export class TranslationService {
 
     if (styleChanged || providerChanged || resolvedPatch.captureRegion !== undefined) {
       this.runGeneration += 1;
+      this.consecutiveEmptyTriggers = 0;
+      this.emptyCeilingSkips = 0;
       this.dedupGate.reset();
       this.stability.reset();
     }
@@ -247,6 +303,8 @@ export class TranslationService {
 
   public setAutoWatchingState(active: boolean): void {
     this.isAutoWatching = active;
+    this.consecutiveEmptyTriggers = 0;
+    this.emptyCeilingSkips = 0;
     if (!active) {
       this.runGeneration += 1;
       this.stability.reset();
@@ -264,13 +322,146 @@ export class TranslationService {
 
   public clearContextMemory(): void {
     this.runGeneration += 1;
+    this.consecutiveEmptyTriggers = 0;
+    this.emptyCeilingSkips = 0;
     this.memory.clear();
     this.history = [];
+    this.cachedHistoryClone = [];
+    this.historyDirty = false;
     this.lastCaptureDataUrl = null;
     this.dedupGate.reset();
     this.stability.reset();
     this.overlayState = { status: 'idle', current: null };
     this.notify();
+  }
+
+  public async saveCurrentAsProfile(rawName: string): Promise<GameProfile> {
+    const name = rawName.trim().slice(0, 60);
+    if (!name) {
+      throw new AppError(
+        'Game profile name cannot be empty',
+        'INVALID_PROFILE_NAME',
+        'اكتب اسم اللعبة لحفظ ملفها'
+      );
+    }
+
+    if (!canSaveProfileAtLimit(this.settings, name)) {
+      throw new AppError(
+        `Free plan allows up to ${FREE_PROFILE_LIMIT} saved game profiles`,
+        'PRO_REQUIRED',
+        `الوضع المجاني يحفظ حتى ${FREE_PROFILE_LIMIT} ألعاب — فعّل «قَلَم بلس» لحفظ عدد غير محدود من الألعاب`
+      );
+    }
+
+    const existingList = [...(this.settings.profiles ?? [])];
+    const existingIdx = existingList.findIndex(
+      (p) => p.name.trim().toLowerCase() === name.toLowerCase()
+    );
+
+    const profile: GameProfile = {
+      id: existingIdx >= 0 ? existingList[existingIdx].id : `prof-${crypto.randomUUID()}`,
+      name,
+      gameGenre: this.settings.gameGenre,
+      sourceLanguage: this.settings.sourceLanguage,
+      arabicStyle: this.settings.arabicStyle,
+      captureRegion: this.settings.captureRegion ? structuredClone(this.settings.captureRegion) : null,
+      overlayBounds: this.settings.overlayBounds ? structuredClone(this.settings.overlayBounds) : null,
+      updatedAt: Date.now()
+    };
+
+    if (existingIdx >= 0) {
+      existingList[existingIdx] = profile;
+    } else {
+      existingList.unshift(profile);
+    }
+
+    await this.updateSettings({
+      profiles: existingList,
+      activeProfileId: profile.id
+    });
+    return profile;
+  }
+
+  public async applyProfile(profileId: string): Promise<AppSettings> {
+    const profile = (this.settings.profiles ?? []).find((p) => p.id === profileId);
+    if (!profile) {
+      throw new AppError('Game profile not found', 'PROFILE_NOT_FOUND', 'تعذر العثور على ملف اللعبة');
+    }
+
+    return this.updateSettings({
+      activeProfileId: profile.id,
+      gameGenre: profile.gameGenre,
+      sourceLanguage: profile.sourceLanguage,
+      arabicStyle: profile.arabicStyle,
+      captureRegion: profile.captureRegion ? structuredClone(profile.captureRegion) : null,
+      overlayBounds: profile.overlayBounds ? structuredClone(profile.overlayBounds) : null
+    });
+  }
+
+  public async deleteProfile(profileId: string): Promise<AppSettings> {
+    const nextProfiles = (this.settings.profiles ?? []).filter((p) => p.id !== profileId);
+    const nextActiveId =
+      this.settings.activeProfileId === profileId ? null : this.settings.activeProfileId ?? null;
+    return this.updateSettings({
+      profiles: nextProfiles,
+      activeProfileId: nextActiveId
+    });
+  }
+
+  public async importGlossaryEntries(
+    incoming: GlossaryEntry[]
+  ): Promise<{ added: number; total: number }> {
+    if (!this.hasProFeatures()) {
+      throw new AppError(
+        'Glossary pack import requires Qalam Pro',
+        'PRO_REQUIRED',
+        'استيراد حِزم الأسماء متاح ضمن «قَلَم بلس» — يمكنك دائماً إضافة الأسماء يدوياً مجاناً'
+      );
+    }
+
+    const existing = [...this.settings.glossary];
+    const existingKeys = new Set(existing.map((e) => e.source.trim().toLowerCase()));
+    let added = 0;
+
+    for (const item of incoming) {
+      const key = item.source.trim().toLowerCase();
+      if (!key || existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      existing.unshift({
+        id: item.id,
+        source: item.source.trim(),
+        target: item.target.trim(),
+        genderHint: item.genderHint ?? 'neutral'
+      });
+      added += 1;
+    }
+
+    if (added > 0) {
+      await this.updateSettings({ glossary: existing });
+    }
+    return { added, total: existing.length };
+  }
+
+  public async activateLicense(licenseKey: string): Promise<LicenseState> {
+    if (!this.licenseVerifier) {
+      throw new AppError(
+        'License verification service unavailable',
+        'LICENSE_UNAVAILABLE',
+        'خدمة التحقق من المفاتيح غير متاحة حالياً'
+      );
+    }
+    const nextLicense = await this.licenseVerifier.activate(licenseKey);
+    await this.updateSettings({ license: nextLicense });
+    return nextLicense;
+  }
+
+  public async deactivateLicense(): Promise<LicenseState> {
+    const current = this.settings.license ?? DEFAULT_LICENSE_STATE;
+    const nextLicense = this.licenseVerifier
+      ? await this.licenseVerifier.deactivate(current)
+      : structuredClone(DEFAULT_LICENSE_STATE);
+    await this.updateSettings({ license: nextLicense });
+    return nextLicense;
   }
 
   private resolveProvider(): AiTranslatorPort {
@@ -287,7 +478,7 @@ export class TranslationService {
     throw new AppError(
       `Missing API credentials for provider: ${this.settings.activeProvider}`,
       'MISSING_API_KEY',
-      'يرجى إدخال مفتاح API للمزوّد المختار أو التبديل إلى محرّك GPT الذكي المفتوح'
+      'يرجى إدخال مفتاح الترجمة للمزوّد المختار أو التبديل إلى الوضع المجاني التلقائي'
     );
   }
 
@@ -303,23 +494,46 @@ export class TranslationService {
 
       if (verdict === 'idle') return false;
       if (verdict === 'stabilizing') {
-        // Keep the UI calm and avoid turbo-polling/dot blinking while an active line is already visible
-        if (!this.overlayState.current && this.overlayState.status !== 'stabilizing') {
-          this.overlayState = { status: 'stabilizing', current: null };
-          this.notify();
+        // Keep UI calm & avoid turbo-polling during an existing line OR repeated empty 3D exploration
+        if (!this.overlayState.current && this.consecutiveEmptyTriggers < 2) {
+          if (this.overlayState.status !== 'stabilizing') {
+            this.overlayState = { status: 'stabilizing', current: null };
+            this.notify();
+          }
+          return true;
         }
-        return !this.overlayState.current;
+        return false;
       }
 
+      const triggeredByCeiling = this.stability.wasLastTriggerForcedByCeiling();
       this.stability.markTranslated(grid);
-      await this.translateCurrentScreen(true);
-      return true;
+
+      if (
+        triggeredByCeiling &&
+        !this.overlayState.current &&
+        this.consecutiveEmptyTriggers >= 2
+      ) {
+        this.emptyCeilingSkips += 1;
+        if (this.emptyCeilingSkips % 3 !== 0) {
+          if (this.overlayState.status === 'stabilizing') {
+            this.overlayState = { status: 'idle', current: null };
+            this.notify();
+          }
+          return false;
+        }
+      }
+
+      const translated = await this.translateCurrentScreen(true, triggeredByCeiling);
+      return Boolean(translated);
     } catch {
       return false;
     }
   }
 
-  public async translateCurrentScreen(isFromAutoWatch = false): Promise<DialogueTranslation | null> {
+  public async translateCurrentScreen(
+    isFromAutoWatch = false,
+    forcedByCeiling = false
+  ): Promise<DialogueTranslation | null> {
     if (this.isBusyTranslating) {
       return this.overlayState.current;
     }
@@ -336,7 +550,13 @@ export class TranslationService {
         provider.supportsVision(this.settings) && Date.now() >= this.visionCooldownUntil;
 
       const passOutcome = usesVision
-        ? await this.runVisionPass(provider, isFromAutoWatch, previousCurrent, isStale)
+        ? await this.runVisionPass(
+            provider,
+            isFromAutoWatch,
+            previousCurrent,
+            isStale,
+            forcedByCeiling
+          )
         : await this.runOcrPass(provider, isFromAutoWatch, previousCurrent, isStale);
 
       if (!passOutcome || isStale()) {
@@ -356,9 +576,12 @@ export class TranslationService {
           this.settings.captureRegion === null
         )
       ) {
-        this.clearActiveDialogue();
+        this.clearActiveDialogue(isFromAutoWatch);
         return null;
       }
+
+      this.consecutiveEmptyTriggers = 0;
+      this.emptyCeilingSkips = 0;
 
       if (usesVision && payload.original && !sourceSnap) {
         const visionExtracted: ExtractedGameDialogue = {
@@ -405,7 +628,7 @@ export class TranslationService {
         err,
         previousCurrent,
         'PROVIDER_FAILURE',
-        'تعذر الاتصال بمحرّك الترجمة — تحقق من مفتاح API أو الاتصال بالإنترنت'
+        'تعذر الاتصال بخدمة الترجمة — تأكد من اتصالك بالإنترنت أو صلاحية مفتاح الترجمة'
       );
     } finally {
       this.isBusyTranslating = false;
@@ -416,13 +639,36 @@ export class TranslationService {
     provider: AiTranslatorPort,
     isFromAutoWatch: boolean,
     previousCurrent: DialogueTranslation | null,
-    isStale: () => boolean
+    isStale: () => boolean,
+    forcedByCeiling = false
   ): Promise<PassOutcome | null> {
+    const isCeilingTrigger = forcedByCeiling || this.stability.wasLastTriggerForcedByCeiling();
+    // During empty 3D world exploration with moving background, throttle repeated forced-ceiling Vision probes
+    if (
+      isFromAutoWatch &&
+      !previousCurrent &&
+      this.consecutiveEmptyTriggers >= 2 &&
+      isCeilingTrigger
+    ) {
+      this.emptyCeilingSkips += 1;
+      if (this.emptyCeilingSkips % 3 !== 0) {
+        if (this.overlayState.status === 'stabilizing') {
+          this.overlayState = { status: 'idle', current: null };
+          this.notify();
+        }
+        return null;
+      }
+    }
+
     this.overlayState = { status: 'translating', current: previousCurrent };
     this.notify();
 
     if (isFromAutoWatch) {
-      const ok = await this.stabilizer.waitForVisionMotionSettle(this.settings, isStale);
+      const ok = await this.stabilizer.waitForVisionMotionSettle(
+        this.settings,
+        isStale,
+        isCeilingTrigger
+      );
       if (!ok) return null;
     }
 
@@ -530,10 +776,13 @@ export class TranslationService {
         if (activeSnap.previewDataUrl) {
           this.lastCaptureDataUrl = activeSnap.previewDataUrl;
         }
-        this.clearActiveDialogue();
+        this.clearActiveDialogue(isFromAutoWatch);
         return null;
       }
     }
+
+    this.consecutiveEmptyTriggers = 0;
+    this.emptyCeilingSkips = 0;
 
     const fastMatch = this.dedupGate.findUninterruptedRepeat(
       activeSnap.extracted,
@@ -556,7 +805,7 @@ export class TranslationService {
     );
     if (settled === 'stale') return null;
     if (!settled) {
-      this.clearActiveDialogue();
+      this.clearActiveDialogue(isFromAutoWatch);
       return null;
     }
     activeSnap = settled;
@@ -565,9 +814,10 @@ export class TranslationService {
       this.lastCaptureDataUrl = activeSnap.previewDataUrl;
     }
 
-    if (activeSnap.supportsMultiPass) {
-      await this.reanchorBitmapGrid();
-    }
+    // Re-anchor baseline luminance grid concurrently without delaying the AI request
+    const reanchorPromise = activeSnap.supportsMultiPass
+      ? this.reanchorBitmapGrid()
+      : Promise.resolve();
 
     const settledMatch = this.dedupGate.findUninterruptedRepeat(
       activeSnap.extracted,
@@ -576,6 +826,7 @@ export class TranslationService {
       previousCurrent
     );
     if (settledMatch) {
+      await reanchorPromise;
       return this.emitFastMatch(activeSnap.extracted, undefined, settledMatch);
     }
 
@@ -589,6 +840,7 @@ export class TranslationService {
       isFromAutoWatch
     );
     if (cached) {
+      await reanchorPromise;
       const { speak } = this.dedupGate.evaluateCachedHit(cached, activeSourceSnap);
       const cachedClean: DialogueTranslation = { ...cached, previewDataUrl: undefined };
       this.overlayState = { status: 'ready', current: cachedClean };
@@ -608,13 +860,17 @@ export class TranslationService {
     this.overlayState = { status: 'translating', current: previousCurrent };
     this.notify();
 
-    return this.translateExtractedText(
-      provider,
-      activeSnap.extracted,
-      activeSourceSnap,
-      activeSnap.previewDataUrl,
-      this.settings.autoFallbackToFree && provider.id !== 'quick_free'
-    );
+    const [outcome] = await Promise.all([
+      this.translateExtractedText(
+        provider,
+        activeSnap.extracted,
+        activeSourceSnap,
+        activeSnap.previewDataUrl,
+        this.settings.autoFallbackToFree && provider.id !== 'quick_free'
+      ),
+      reanchorPromise
+    ]);
+    return outcome;
   }
 
   private async reanchorBitmapGrid(): Promise<void> {
@@ -771,13 +1027,14 @@ export class TranslationService {
     const startedAt = Date.now();
     const provider = this.providerMap.get(this.settings.activeProvider);
     if (!provider) {
-      throw new AppError('Unknown provider', 'UNKNOWN_PROVIDER', 'مزوّد غير معروف');
+      throw new AppError('Unknown provider', 'UNKNOWN_PROVIDER', 'محرّك غير معروف');
     }
+    provider.resetCooldowns?.();
     if (!provider.isConfigured(this.settings)) {
       throw new AppError(
         'API key is empty',
         'MISSING_API_KEY',
-        'أدخل مفتاح API أولاً قبل اختبار الاتصال'
+        'أدخل مفتاح الترجمة أولاً قبل التجربة'
       );
     }
 
@@ -791,7 +1048,9 @@ export class TranslationService {
       'Stay sharp! Something ancient is waking beneath these ruins.',
       'VESEMIR'
     );
-    const payload = await provider.translateFromText(userPrompt, systemPrompt, this.settings);
+    const payload = provider.testConnection
+      ? await provider.testConnection(userPrompt, systemPrompt, this.settings)
+      : await provider.translateFromText(userPrompt, systemPrompt, this.settings);
     return {
       latencyMs: Date.now() - startedAt,
       sampleArabic: normalizeArabicPunctuation(cleanMarkdownAndQuotes(payload.arabic))
@@ -836,9 +1095,11 @@ export class TranslationService {
         finalized.choices
       );
     if (decision.replaceTopHistoryId && topHistory?.id === decision.replaceTopHistoryId) {
-      this.history = [finalized, ...this.history.slice(1)].slice(0, 15);
+      this.history = [finalized, ...this.history.slice(1)].slice(0, MAX_SESSION_HISTORY);
+      this.historyDirty = true;
     } else if (!isDuplicateTop) {
-      this.history = [finalized, ...this.history].slice(0, 15);
+      this.history = [finalized, ...this.history].slice(0, MAX_SESSION_HISTORY);
+      this.historyDirty = true;
     }
 
     this.overlayState = { status: 'ready', current: finalized };

@@ -16,24 +16,27 @@ import {
 } from '../../../constants/deckPresets';
 import { SubtitleRendererCard } from '../../../components/SubtitleRendererCard';
 import { SectionHeader } from '../../../components/ui/SectionHeader';
+import { ToggleSwitch } from '../../../components/ui/ToggleSwitch';
 
 interface PreviewStagePanelProps {
   settings: AppSettings;
   overlayState: OverlayTranslationState;
   onPatchSettings: (patch: Partial<AppSettings>) => void;
   onAdjustFontSize: (delta: number) => void;
+  onSetFontSize: (sizePx: number) => void;
   onCycleSample: () => void;
 }
 
 /**
- * Primary Bento workbench panel showing the live Arabic subtitle canvas,
- * font size stepper/slider, Arabic localization mode switcher, and typography presets.
+ * Primary Bento workbench panel showing the live Arabic subtitle canvas over an atmospheric
+ * game-scene stage, optimistic font size slider, Arabic localization mode switcher, and presets.
  */
 export const PreviewStagePanel: React.FC<PreviewStagePanelProps> = ({
   settings,
   overlayState,
   onPatchSettings,
   onAdjustFontSize,
+  onSetFontSize,
   onCycleSample
 }) => {
   const { appearance } = settings;
@@ -50,7 +53,7 @@ export const PreviewStagePanel: React.FC<PreviewStagePanelProps> = ({
   return (
     <section className="ag-card deck-panel deck-panel--fill">
       <SectionHeader
-        title="معاينة الترجمة وحجم الخط"
+        title="شكل الترجمة وحجم الخط"
         subtitle="عاين الشريط وعدّل الحجم والأسلوب العربي مباشرة."
         trailingAccessory={
           <button
@@ -59,17 +62,21 @@ export const PreviewStagePanel: React.FC<PreviewStagePanelProps> = ({
             onClick={onCycleSample}
           >
             <Play size={14} />
-            <span>جرّب جملة تجريبية</span>
+            <span>جرّب مثالاً</span>
           </button>
         }
       />
 
       <div className="preview-stage-box">
-        <SubtitleRendererCard
-          appearance={appearance}
-          overlayState={overlayState}
-          isPreviewStage={true}
-        />
+        <div className="preview-stage-card-wrap">
+          <SubtitleRendererCard
+            appearance={appearance}
+            overlayState={overlayState}
+            selectRegionHotkey={settings.hotkeys.selectRegion}
+            translateOnceHotkey={settings.hotkeys.translateOnce}
+            isPreviewStage={true}
+          />
+        </div>
       </div>
 
       <div className="font-size-bar">
@@ -90,7 +97,10 @@ export const PreviewStagePanel: React.FC<PreviewStagePanelProps> = ({
           min={20}
           max={58}
           value={appearance.fontSizePx}
-          onChange={(e) => updateAppearance({ fontSizePx: Number(e.target.value) })}
+          style={{
+            ['--range-pct' as string]: `${Math.round(((appearance.fontSizePx - 20) / 38) * 100)}%`
+          }}
+          onChange={(e) => onSetFontSize(Number(e.target.value))}
         />
 
         <button
@@ -170,6 +180,21 @@ export const PreviewStagePanel: React.FC<PreviewStagePanelProps> = ({
             ))}
           </select>
         </div>
+      </div>
+
+      <div
+        className="switch-row"
+        onClick={() => updateAppearance({ showOriginalText: !appearance.showOriginalText })}
+      >
+        <span>إظهار النص الأصلي أسفل الترجمة العربية (مفيد لتعلّم اللغة)</span>
+        <span onClick={(e) => e.stopPropagation()}>
+          <ToggleSwitch
+            size="sm"
+            checked={appearance.showOriginalText}
+            label="إظهار النص الأصلي أسفل الترجمة العربية"
+            onToggle={() => updateAppearance({ showOriginalText: !appearance.showOriginalText })}
+          />
+        </span>
       </div>
     </section>
   );

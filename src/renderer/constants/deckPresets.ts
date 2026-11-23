@@ -45,83 +45,117 @@ export const SAMPLE_SCENES: SampleSceneInput[] = [
   }
 ];
 
-export const ARABIC_VOICES: ReadonlyArray<{
+export interface VoiceOptionItem {
   id: ArabicVoiceId;
   label: string;
-}> = [
+  tier: 'free_instant' | 'requires_key';
+}
+
+export const VOICE_OPTIONS_GROUPED: ReadonlyArray<VoiceOptionItem> = [
   {
     id: 'ar-JO-SanaNeural',
-    label: 'سَناء HD — فصحى أنثوية طبيعية ودافئة (مجاني فوراً - مُوصى به)'
-  },
-  {
-    id: 'gemini-aoede',
-    label: 'Gemini Aoede HD — صوت نسائي عربي طبيعي ومعبّر جداً (مفتاح Gemini)'
-  },
-  {
-    id: 'gemini-kore',
-    label: 'Gemini Kore HD — نبرة نسائية رصينة وواثقة (مفتاح Gemini)'
-  },
-  {
-    id: 'gemini-leda',
-    label: 'Gemini Leda HD — صوت نسائي شاب وحيوي (مفتاح Gemini)'
-  },
-  {
-    id: 'groq-lulwa',
-    label: 'Groq Orpheus لولوة — نبرة عربية نسائية واقعية جداً (مفتاح Groq)'
-  },
-  {
-    id: 'groq-noura',
-    label: 'Groq Orpheus نورة — أداء نسائي دافئ وسلس (مفتاح Groq)'
+    label: 'سَناء — فصحى أنثوية دافئة وواضحة (مُوصى به)',
+    tier: 'free_instant'
   },
   {
     id: 'ar-EG-SalmaNeural',
-    label: 'سلمى HD — نبرة فصحى إذاعية ناعمة وواضحة'
+    label: 'سلمى — نبرة فصحى إذاعية ناعمة وواضحة',
+    tier: 'free_instant'
   },
   {
     id: 'ar-AE-FatimaNeural',
-    label: 'فاطمة HD — نبرة عربية صافية وهادئة'
+    label: 'فاطمة — نبرة عربية صافية وهادئة',
+    tier: 'free_instant'
   },
   {
     id: 'ar-LB-LaylaNeural',
-    label: 'ليلى روائي HD — أداء تمثيلي عذب ودافئ (للقصص)'
+    label: 'ليلى — أداء قصصي روائي دافئ',
+    tier: 'free_instant'
   },
   {
     id: 'ar-SA-ZariyahNeural',
-    label: 'زارية HD — صوت عربي فصيح ودافئ'
+    label: 'زارية — صوت عربي فصيح ومتزن',
+    tier: 'free_instant'
   },
   {
     id: 'ar-BH-LailaNeural',
-    label: 'ليلى المخملية HD — نبرة هادئة فائقة النعومة'
+    label: 'ليلى المخملية — نبرة هادئة ناعمة',
+    tier: 'free_instant'
   },
   {
     id: 'ar-MA-MounaNeural',
-    label: 'مُنى HD — صوت نسائي مغربي رقيق وواضح'
+    label: 'مُنى — صوت نسائي مغربي واضح',
+    tier: 'free_instant'
   },
   {
     id: 'ar-DZ-AminaNeural',
-    label: 'أمينة HD — صوت نسائي مغاربي طبيعي وسلس'
+    label: 'أمينة — صوت نسائي مغاربي سلس',
+    tier: 'free_instant'
   },
   {
     id: 'ar-KW-NouraNeural',
-    label: 'نورة ستوديو — نبرة عربية انسيابية مريحة'
+    label: 'نورة — نبرة عربية انسيابية مريحة',
+    tier: 'free_instant'
   },
   {
     id: 'ar-LY-ImanNeural',
-    label: 'إيمان — صوت أنثوي لطيف ومريح للأذن'
+    label: 'إيمان — صوت أنثوي لطيف ومريح',
+    tier: 'free_instant'
   },
   {
     id: 'ar-TN-ReemNeural',
-    label: 'ريم — نبرة مغاربية ناعمة'
+    label: 'ريم — نبرة مغاربية ناعمة',
+    tier: 'free_instant'
+  },
+  {
+    id: 'gemini-aoede',
+    label: 'Aoede (Gemini) — أداء سينمائي معبّر',
+    tier: 'requires_key'
+  },
+  {
+    id: 'gemini-kore',
+    label: 'Kore (Gemini) — نبرة رصينة وواثقة',
+    tier: 'requires_key'
+  },
+  {
+    id: 'gemini-leda',
+    label: 'Leda (Gemini) — صوت شاب وحيوي',
+    tier: 'requires_key'
+  },
+  {
+    id: 'groq-lulwa',
+    label: 'لولوة (Groq) — نبرة عربية واقعية جداً',
+    tier: 'requires_key'
+  },
+  {
+    id: 'groq-noura',
+    label: 'نورة (Groq) — أداء نسائي دافئ وسلس',
+    tier: 'requires_key'
   },
   {
     id: 'openai-coral',
-    label: 'OpenAI Coral HD — أداء صوتي سينمائي (مفتاح OpenAI)'
+    label: 'Coral (OpenAI) — أداء صوتي سينمائي',
+    tier: 'requires_key'
   },
   {
     id: 'openai-nova',
-    label: 'OpenAI Nova HD — صوت أنثوي حيوي ناعم (مفتاح OpenAI)'
+    label: 'Nova (OpenAI) — صوت حيوي ناعم',
+    tier: 'requires_key'
   }
 ];
+
+export const INSTANT_FREE_VOICES = VOICE_OPTIONS_GROUPED.filter(
+  (v) => v.tier === 'free_instant'
+);
+
+export const STUDIO_KEY_VOICES = VOICE_OPTIONS_GROUPED.filter(
+  (v) => v.tier === 'requires_key'
+);
+
+export const ARABIC_VOICES: ReadonlyArray<{
+  id: ArabicVoiceId;
+  label: string;
+}> = VOICE_OPTIONS_GROUPED;
 
 export const PROVIDER_CARDS: ReadonlyArray<{
   id: AiProviderId;
@@ -131,9 +165,9 @@ export const PROVIDER_CARDS: ReadonlyArray<{
 }> = [
   {
     id: 'open_gpt',
-    title: 'المحرّك البصري الذكي (AI Vision)',
-    badge: 'بدون OCR عادي',
-    desc: 'يقرأ شاشة اللعبة ويفهمها ويترجمها مباشرةً بالذكاء الاصطناعي في خطوة واحدة بدون أخطاء أو هلوسة القارئ التقليدي.'
+    title: 'المحرّك البصري الذكي (تلقائي)',
+    badge: 'قراءة ذكية مباشرة',
+    desc: 'يقرأ شاشة اللعبة ويفهمها ويترجمها مباشرةً بالذكاء الاصطناعي في خطوة واحدة بأعلى دقة ممكنة.'
   },
   {
     id: 'openai',
@@ -255,6 +289,16 @@ export const ARABIC_STYLE_OPTIONS: ReadonlyArray<{
   { id: 'clear_fusha', label: 'فصحى مبسّطة' }
 ];
 
+export const GAME_PERF_PRESETS: ReadonlyArray<{
+  intervalMs: number;
+  label: string;
+  hint: string;
+}> = [
+  { intervalMs: 340, label: 'متوازن للألعاب', hint: 'سريع وخفيف جداً على كرت الشاشة' },
+  { intervalMs: 580, label: 'أقصى توفير للموارد', hint: 'مثالي للألعاب الثقيلة والأجهزة الضعيفة' },
+  { intervalMs: 220, label: 'استجابة فائقة', hint: 'للروايات المرئية والحوارات السريعة' }
+];
+
 export const FONT_OPTIONS: ReadonlyArray<{
   value: ArabicFontFamily;
   label: string;
@@ -312,7 +356,44 @@ export const HOTKEY_FIELDS: ReadonlyArray<{
   { key: 'selectRegion', label: 'تحديد منطقة الحوار:' },
   { key: 'translateOnce', label: 'ترجمة فورية:' },
   { key: 'toggleAutoWatch', label: 'المراقبة التلقائية:' },
-  { key: 'toggleVoice', label: 'تشغيل/كتم الصوت:' }
+  { key: 'toggleOverlayLock', label: 'تحريك / تثبيت الشريط:' },
+  { key: 'toggleOverlayVisible', label: 'إظهار / إخفاء الشريط:' },
+  { key: 'toggleVoice', label: 'تشغيل / كتم الصوت:' }
+];
+
+export const FREE_FEATURE_LIST: ReadonlyArray<string> = [
+  'تحديد صندوق الحوار وترجمة الألعاب فورياً ومجاناً',
+  'شريط ترجمة عائم يخترق الماوس ولا يخرجك من اللعبة',
+  'صوت عربي طبيعي مباشر (سَناء و 10 أصوات فورية)',
+  'استخدام مفاتيحك المجانية (Gemini / Groq) أو المحلي مجاناً',
+  'حفظ ملفّي لعبة + قاموس أسماء مخصّص'
+];
+
+export const PRO_FEATURE_LIST: ReadonlyArray<string> = [
+  'ملفات ألعاب غير محدودة (حفظ مكان الحوار والخط لكل لعبة)',
+  'تصدير سجل الحوارات والقصص بصيغتي TXT و SRT',
+  'استيراد وتصدير حِزم قاموس الشخصيات لمشاركتها مع أصدقائك',
+  'دعم استمرار تطوير الأداة وأولوية الميزات القادمة'
+];
+
+export const FREE_KEY_GUIDES: ReadonlyArray<{
+  id: 'gemini' | 'groq';
+  title: string;
+  subtitle: string;
+  url: string;
+}> = [
+  {
+    id: 'gemini',
+    title: 'احصل على مفتاح Google Gemini المجاني',
+    subtitle: 'سجّل بحساب Gmail، اضغط Create API key، ثم انسخه والصقه هنا.',
+    url: 'https://aistudio.google.com/apikey'
+  },
+  {
+    id: 'groq',
+    title: 'أو مفتاح Groq السريع المجاني',
+    subtitle: 'استجابة فائقة السرعة للألعاب السريعة عبر حساب مجاني.',
+    url: 'https://console.groq.com/keys'
+  }
 ];
 
 /**

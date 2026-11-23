@@ -4,6 +4,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import {
   AppError,
+  type BitmapFrame,
   type DirectRegionOcrResult,
   type LocalOcrPort,
   type OcrLineBox,
@@ -19,6 +20,8 @@ interface WorkerResponsePayload {
   bitmapHeight?: number;
   lines?: OcrLineBox[];
   previewBase64?: string | null;
+  blank?: boolean;
+  gridBase64?: string | null;
   base64?: string;
   width?: number;
   height?: number;
@@ -40,12 +43,17 @@ export class WindowsNativeOcr implements LocalOcrPort {
   private rl: readline.Interface | null = null;
   private idleSleepTimer: NodeJS.Timeout | null = null;
   private physicalRegionResolver: PhysicalRegionResolver | null = null;
+  private manualCloakHook: (() => Promise<() => void>) | null = null;
   private readonly pending = new Map<string, PendingWorkerRequest>();
 
   constructor(private readonly scriptPath: string) {}
 
   public setPhysicalRegionResolver(resolver: PhysicalRegionResolver | null): void {
     this.physicalRegionResolver = resolver;
+  }
+
+  public setManualCloakHook(hook: (() => Promise<() => void>) | null): void {
+    this.manualCloakHook = hook;
   }
 
   /**
@@ -60,12 +68,12 @@ export class WindowsNativeOcr implements LocalOcrPort {
     if (this.idleSleepTimer) {
       clearTimeout(this.idleSleepTimer);
     }
-    // Automatically reclaim the PowerShell worker after 90s idle so RAM stays minimal
+    // Automatically reclaim the PowerShell worker after 120s idle so RAM stays minimal
     this.idleSleepTimer = setTimeout(() => {
       if (this.pending.size === 0) {
         this.dispose();
       }
-    }, 90_000);
+    }, 120_000);
     this.idleSleepTimer.unref?.();
   }
 
@@ -152,6 +160,46 @@ export class WindowsNativeOcr implements LocalOcrPort {
     });
   }
 
+  public async probeScreenRegionGrid(
+    region: CaptureRegion | null
+  ): Promise<BitmapFrame | null> {
+    if (!this.physicalRegionResolver) {
+      return null;
+    }
+    try {
+      const rect = await this.physicalRegionResolver(region);
+      const resp = await this.sendRequest(
+        {
+          cmd: 'probe_grid',
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.max(20, Math.round(rect.width)),
+          height: Math.max(20, Math.round(rect.height))
+        },
+        1400
+      );
+      if (resp.blank || !resp.gridBase64) {
+        return null;
+      }
+      const grid = Buffer.from(resp.gridBase64, 'base64');
+      if (grid.length !== 32 * 12) {
+        return null;
+      }
+      const rgbaBuffer = new Uint8Array(32 * 12 * 4);
+      for (let i = 0; i < 32 * 12; i++) {
+        const lum = grid[i];
+        const off = i * 4;
+        rgbaBuffer[off] = lum;
+        rgbaBuffer[off + 1] = lum;
+        rgbaBuffer[off + 2] = lum;
+        rgbaBuffer[off + 3] = 255;
+      }
+      return { width: 32, height: 12, rgbaBuffer };
+    } catch {
+      return null;
+    }
+  }
+
   public async extractFromScreenRegion(
     region: CaptureRegion | null,
     language: SourceOcrLanguage,
@@ -162,18 +210,29 @@ export class WindowsNativeOcr implements LocalOcrPort {
     }
 
     const rect = await this.physicalRegionResolver(region);
-    const resp = await this.sendRequest(
-      {
-        cmd: 'ocr_region',
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.max(20, Math.round(rect.width)),
-        height: Math.max(20, Math.round(rect.height)),
-        lang: language,
-        includePreview
-      },
-      4500
-    );
+    // Cloak ControlDeck strictly for the brief pixel-grab window when user triggered manual Translate Now
+    const restoreCloak = includePreview && this.manualCloakHook
+      ? await this.manualCloakHook()
+      : null;
+    let resp: WorkerResponsePayload;
+    try {
+      resp = await this.sendRequest(
+        {
+          cmd: 'ocr_region',
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.max(20, Math.round(rect.width)),
+          height: Math.max(20, Math.round(rect.height)),
+          lang: language,
+          includePreview
+        },
+        4500
+      );
+    } finally {
+      if (restoreCloak) {
+        restoreCloak();
+      }
+    }
 
     return {
       text: resp.text ?? '',
@@ -182,7 +241,8 @@ export class WindowsNativeOcr implements LocalOcrPort {
       lines: Array.isArray(resp.lines) ? resp.lines : [],
       previewDataUrl: resp.previewBase64
         ? `data:image/jpeg;base64,${resp.previewBase64}`
-        : undefined
+        : undefined,
+      blank: Boolean(resp.blank)
     };
   }
 

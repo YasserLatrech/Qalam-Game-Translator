@@ -79,8 +79,8 @@ if (isTransparentSurface) {
   document.body.style.background = 'transparent';
   document.body.style.overflow = 'hidden';
 } else {
-  document.documentElement.style.background = '#101114';
-  document.body.style.background = '#101114';
+  document.documentElement.style.background = '#0B0C0F';
+  document.body.style.background = '#0B0C0F';
 }
 
 const rootEl = document.getElementById('root');

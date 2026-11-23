@@ -1,9 +1,12 @@
 import {
   buildCompletenessSignature,
+  canonicalizeDialogueForDedup,
+  computeBigramDiceSimilarity,
   countAlphanumericGrowthChars,
   type ExtractedGameDialogue,
   extractCleanGameDialogue,
-  hasReadableDialogueText
+  hasReadableDialogueText,
+  isDialoguePrefixExtension
 } from '../domain/dialogueExtractor';
 import {
   computeLuminanceGrid,
@@ -11,7 +14,7 @@ import {
   haveLuminanceGridsSettled
 } from '../domain/frameStability';
 import type { AppSettings, StructuredOcrResult } from '../shared/types';
-import type { LocalOcrPort, ScreenCapturePort } from './ports';
+import { AppError, type LocalOcrPort, type ScreenCapturePort } from './ports';
 
 export interface OcrSnapshot {
   extracted: ExtractedGameDialogue;
@@ -26,6 +29,19 @@ function delay(ms: number): Promise<void> {
 function hasTerminalSentenceEnding(extracted: ExtractedGameDialogue): boolean {
   const txt = (extracted.choicesHint[extracted.choicesHint.length - 1] ?? extracted.bodyText).trim();
   return /[.!?…"\])؛؟]$/.test(txt);
+}
+
+function isDistinctNewDialogueLine(
+  prev: ExtractedGameDialogue,
+  next: ExtractedGameDialogue
+): boolean {
+  const a = canonicalizeDialogueForDedup(prev.bodyText);
+  const b = canonicalizeDialogueForDedup(next.bodyText);
+  if (!a || !b) return false;
+  if (isDialoguePrefixExtension(a, b) || isDialoguePrefixExtension(b, a)) {
+    return false;
+  }
+  return computeBigramDiceSimilarity(a, b) < 0.42;
 }
 
 /**
@@ -47,8 +63,16 @@ export class TypewriterStabilizer {
   ): Promise<OcrSnapshot> {
     let ocrData: StructuredOcrResult | string | null = null;
     let previewDataUrl: string | undefined;
+    let gdiReportedBlank = false;
+    const gdiAllowed = this.screenCapture.canUseDirectGdiCapture
+      ? this.screenCapture.canUseDirectGdiCapture(settings.captureRegion)
+      : true;
 
-    if (this.localOcr.extractFromScreenRegion && Date.now() >= this.directOcrBlockedUntil) {
+    if (
+      gdiAllowed &&
+      this.localOcr.extractFromScreenRegion &&
+      Date.now() >= this.directOcrBlockedUntil
+    ) {
       try {
         const directOcr = await this.localOcr.extractFromScreenRegion(
           settings.captureRegion,
@@ -56,8 +80,12 @@ export class TypewriterStabilizer {
           includePreview
         );
         if (directOcr) {
-          previewDataUrl = directOcr.previewDataUrl;
-          ocrData = directOcr;
+          if (directOcr.blank) {
+            gdiReportedBlank = true;
+          } else {
+            previewDataUrl = directOcr.previewDataUrl;
+            ocrData = directOcr;
+          }
         }
       } catch {
         this.directOcrBlockedUntil = Date.now() + 30_000;
@@ -66,16 +94,29 @@ export class TypewriterStabilizer {
     }
 
     if (!ocrData) {
-      const frame = await this.screenCapture.captureFullFrame(settings.captureRegion);
-      previewDataUrl = frame.dataUrl;
-      this.stability.markTranslated(
-        computeLuminanceGrid(frame.rgbaBuffer, frame.width, frame.height)
-      );
-      return {
-        extracted: await this.extractOcrFromPng(frame.pngBase64, settings),
-        previewDataUrl,
-        supportsMultiPass: this.localOcr.extractStructured !== undefined
-      };
+      try {
+        const frame = await this.screenCapture.captureFullFrame(
+          settings.captureRegion,
+          gdiReportedBlank
+            ? { includePng: true, includeVisionJpeg: false, gdiReportedBlank: true }
+            : { includePng: true, includeVisionJpeg: false }
+        );
+        previewDataUrl = frame.dataUrl;
+        return {
+          extracted: await this.extractOcrFromPng(frame.pngBase64, settings),
+          previewDataUrl,
+          supportsMultiPass: this.localOcr.extractStructured !== undefined
+        };
+      } catch (err) {
+        if (gdiReportedBlank && err instanceof AppError && err.code === 'EMPTY_CAPTURE') {
+          return {
+            extracted: { speakerHint: null, bodyText: '', choicesHint: [] },
+            previewDataUrl,
+            supportsMultiPass: true
+          };
+        }
+        throw err;
+      }
     }
 
     return {
@@ -110,9 +151,10 @@ export class TypewriterStabilizer {
    */
   public async waitForVisionMotionSettle(
     settings: AppSettings,
-    isStale: () => boolean
+    isStale: () => boolean,
+    forcedByCeiling = false
   ): Promise<boolean> {
-    if (!this.stability.wasLastTriggerForcedByCeiling()) {
+    if (!forcedByCeiling && !this.stability.wasLastTriggerForcedByCeiling()) {
       return true;
     }
     try {
@@ -144,7 +186,8 @@ export class TypewriterStabilizer {
 
   /**
    * Waits for ongoing typewriter character growth in OCR mode while resisting
-   * single-character flicker and 1-frame empty flashes over animated scenes.
+   * single-character flicker and 1-frame empty flashes over animated scenes,
+   * and switches cleanly if the player clicks past to a distinct new line.
    */
   public async finishOcrTypewriterReveal(
     initial: OcrSnapshot,
@@ -161,6 +204,7 @@ export class TypewriterStabilizer {
     const maxChecks = isFromAutoWatch ? 12 : 1;
     let consecutiveUnchanged = 0;
     let consecutiveEmpty = 0;
+    let distinctCandidate: OcrSnapshot | null = null;
 
     for (let check = 0; check < maxChecks; check++) {
       await delay(check === 0 ? 85 : 95);
@@ -171,6 +215,7 @@ export class TypewriterStabilizer {
 
       if (!hasReadableDialogueText(nextSnap.extracted)) {
         consecutiveEmpty += 1;
+        distinctCandidate = null;
         if (consecutiveEmpty >= 2) {
           return null;
         }
@@ -182,6 +227,23 @@ export class TypewriterStabilizer {
       const nextLen = countAlphanumericGrowthChars(nextSig);
       const choiceGrew =
         nextSnap.extracted.choicesHint.length > bestSnap.extracted.choicesHint.length;
+
+      // Player clicked rapidly to skip the previous line -> adopt the new line after 2nd consistent sample
+      if (isFromAutoWatch && isDistinctNewDialogueLine(bestSnap.extracted, nextSnap.extracted)) {
+        if (
+          distinctCandidate &&
+          !isDistinctNewDialogueLine(distinctCandidate.extracted, nextSnap.extracted)
+        ) {
+          bestSnap = nextSnap;
+          bestLen = nextLen;
+          consecutiveUnchanged = 0;
+          distinctCandidate = null;
+          continue;
+        }
+        distinctCandidate = nextSnap;
+        continue;
+      }
+      distinctCandidate = null;
 
       if (nextLen > bestLen + 1 || choiceGrew) {
         bestSnap = nextSnap;

@@ -35,6 +35,10 @@ export class WindowManager {
   private hasOverlayContent = false;
   private openingSelector = false;
   private selectorBackdropDataUrl: string | null = null;
+  private overlayPersistTimer: NodeJS.Timeout | null = null;
+  private lastAppliedContentProtection: boolean | null = null;
+  private lastAppliedLocked: boolean | null = null;
+  private lastAppliedAlwaysOnTop = false;
   private readonly preloadPath: string;
   private readonly iconPath: string | undefined;
 
@@ -65,12 +69,16 @@ export class WindowManager {
       return this.deckWindow;
     }
 
+    const wa = screen.getPrimaryDisplay().workArea;
+    const initialWidth = Math.min(1220, Math.max(880, wa.width - 32));
+    const initialHeight = Math.min(860, Math.max(600, wa.height - 24));
+
     const win = new BrowserWindow({
-      width: 1260,
-      height: 840,
-      minWidth: 940,
-      minHeight: 660,
-      backgroundColor: '#101114',
+      width: initialWidth,
+      height: initialHeight,
+      minWidth: Math.min(880, wa.width - 32),
+      minHeight: Math.min(600, wa.height - 24),
+      backgroundColor: '#0B0C0F',
       title: 'قَلَم — مترجم حوارات الألعاب',
       icon: this.iconPath,
       autoHideMenuBar: true,
@@ -129,6 +137,16 @@ export class WindowManager {
     }
   }
 
+  public getDeckWindow(): BrowserWindow | null {
+    return this.deckWindow && !this.deckWindow.isDestroyed() ? this.deckWindow : null;
+  }
+
+  public minimizeDeckWindow(): void {
+    if (this.deckWindow && !this.deckWindow.isDestroyed()) {
+      this.deckWindow.minimize();
+    }
+  }
+
   public sendToDeck(channel: string, payload?: unknown): void {
     if (this.deckWindow && !this.deckWindow.isDestroyed()) {
       this.deckWindow.webContents.send(channel, payload);
@@ -136,17 +154,32 @@ export class WindowManager {
   }
 
   /**
-   * Temporarily cloaks ControlDeck during a manual "Translate Now" button click
-   * so DWM captures the game window behind Qalam rather than Qalam's own UI.
+   * Temporarily cloaks ControlDeck during a manual "Translate Now" pixel grab
+   * ONLY if ControlDeck is visible and overlaps the capture region.
    */
-  public async temporarilyCloakDeckForCapture(): Promise<() => void> {
+  public async temporarilyCloakDeckForCapture(
+    region?: CaptureRegion | null
+  ): Promise<() => void> {
     const win = this.deckWindow;
     if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
       return () => undefined;
     }
 
+    if (region) {
+      const b = win.getBounds();
+      const pad = 12;
+      const overlaps =
+        b.x < region.x + region.width + pad &&
+        b.x + b.width > region.x - pad &&
+        b.y < region.y + region.height + pad &&
+        b.y + b.height > region.y - pad;
+      if (!overlaps) {
+        return () => undefined;
+      }
+    }
+
     win.setOpacity(0);
-    await new Promise((resolve) => setTimeout(resolve, 55));
+    await new Promise((resolve) => setTimeout(resolve, 42));
 
     return () => {
       if (!win.isDestroyed()) {
@@ -165,7 +198,7 @@ export class WindowManager {
     const wa = targetDisplay.workArea;
 
     const width = Math.max(460, Math.min(1080, Math.round(region.width * 0.96)));
-    const height = Math.max(200, Math.min(380, Math.round(region.height * 1.55)));
+    const height = Math.max(240, Math.min(420, Math.round(region.height * 1.65)));
 
     const rawX = Math.round(region.x + (region.width - width) / 2);
     const clampedX = Math.max(wa.x + 8, Math.min(wa.x + wa.width - width - 8, rawX));
@@ -201,13 +234,15 @@ export class WindowManager {
         width: initialBounds.width,
         height: initialBounds.height,
         minWidth: 340,
-        minHeight: 110,
+        minHeight: 130,
         transparent: true,
         backgroundColor: '#00000000',
         frame: false,
         hasShadow: false,
         skipTaskbar: true,
         alwaysOnTop: true,
+        show: false,
+        focusable: !settings.overlayLocked,
         resizable: true,
         webPreferences: {
           preload: this.preloadPath,
@@ -220,21 +255,39 @@ export class WindowManager {
 
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      this.lastAppliedAlwaysOnTop = true;
+      this.lastAppliedContentProtection = null;
+      this.lastAppliedLocked = null;
 
       const persistBounds = () => {
-        if (!win.isDestroyed()) {
-          const b = win.getBounds();
-          this.onOverlayBoundsChanged({
-            x: b.x,
-            y: b.y,
-            width: b.width,
-            height: b.height
-          });
+        if (this.overlayPersistTimer) {
+          clearTimeout(this.overlayPersistTimer);
         }
+        this.overlayPersistTimer = setTimeout(() => {
+          this.overlayPersistTimer = null;
+          if (!win.isDestroyed()) {
+            const b = win.getBounds();
+            this.onOverlayBoundsChanged({
+              x: b.x,
+              y: b.y,
+              width: b.width,
+              height: b.height
+            });
+          }
+        }, 180);
       };
 
       win.on('moved', persistBounds);
       win.on('resized', persistBounds);
+      win.on('closed', () => {
+        this.lastAppliedContentProtection = null;
+        this.lastAppliedLocked = null;
+        this.lastAppliedAlwaysOnTop = false;
+        if (this.overlayPersistTimer) {
+          clearTimeout(this.overlayPersistTimer);
+          this.overlayPersistTimer = null;
+        }
+      });
 
       loadRoute(win, 'overlay');
       this.overlayWindow = win;
@@ -284,16 +337,22 @@ export class WindowManager {
 
     // Exclude our own Arabic HUD from screen captures so placing the HUD directly over
     // original English subtitles never captures its own Arabic text!
-    win.setContentProtection(settings.appearance.excludeOverlayFromCapture);
-    win.setAlwaysOnTop(true, 'screen-saver');
+    const wantProtect = settings.appearance.excludeOverlayFromCapture;
+    if (this.lastAppliedContentProtection !== wantProtect) {
+      win.setContentProtection(wantProtect);
+      this.lastAppliedContentProtection = wantProtect;
+    }
 
-    if (settings.overlayLocked) {
-      // Pure WS_EX_TRANSPARENT passthrough without pointer-forwarding hooks prevents game mouse stutter
-      win.setIgnoreMouseEvents(true);
-      win.setFocusable(false);
-    } else {
-      win.setFocusable(true);
-      win.setIgnoreMouseEvents(false);
+    if (this.lastAppliedLocked !== settings.overlayLocked) {
+      if (settings.overlayLocked) {
+        // Pure WS_EX_TRANSPARENT passthrough without pointer-forwarding hooks prevents game mouse stutter
+        win.setIgnoreMouseEvents(true);
+        win.setFocusable(false);
+      } else {
+        win.setFocusable(true);
+        win.setIgnoreMouseEvents(false);
+      }
+      this.lastAppliedLocked = settings.overlayLocked;
     }
 
     // Hide the transparent topmost overlay completely whenever locked & empty so Windows DWM keeps 100%
@@ -302,7 +361,12 @@ export class WindowManager {
       settings.overlayVisible && (!settings.overlayLocked || this.hasOverlayContent);
     if (shouldShow) {
       if (!win.isVisible()) {
+        win.setAlwaysOnTop(true, 'screen-saver');
+        this.lastAppliedAlwaysOnTop = true;
         win.showInactive();
+      } else if (!this.lastAppliedAlwaysOnTop) {
+        win.setAlwaysOnTop(true, 'screen-saver');
+        this.lastAppliedAlwaysOnTop = true;
       }
     } else if (win.isVisible()) {
       win.hide();
@@ -510,24 +574,54 @@ export class WindowManager {
     }
 
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
-      // Send slimmed snapshot (without history/capture thumbnails) to Overlay window to save IPC & renderer RAM
-      const slimPayload =
+      // Send slimmed snapshot (without history, capture thumbnails, profiles, or secret credentials) to Overlay window
+      let slimPayload = payload;
+      if (
         channel === 'qalam:snapshot-updated' &&
         payload &&
         typeof payload === 'object' &&
         'history' in payload
+      ) {
+        const snap = payload as Record<string, unknown>;
+        const rawSettings = snap.settings as Record<string, unknown> | undefined;
+        const overlaySafeSettings = rawSettings
           ? {
-              ...(payload as Record<string, unknown>),
-              history: [],
-              lastCaptureDataUrl: null
+              ...rawSettings,
+              profiles: [],
+              credentials: {
+                geminiApiKey: '',
+                geminiModel: '',
+                groqApiKey: '',
+                groqModel: '',
+                openrouterApiKey: '',
+                openrouterModel: '',
+                openaiApiKey: '',
+                openaiModel: '',
+                deepseekApiKey: '',
+                deepseekModel: '',
+                ollamaApiKey: '',
+                ollamaBaseUrl: '',
+                ollamaModel: ''
+              }
             }
-          : payload;
+          : rawSettings;
+        slimPayload = {
+          ...snap,
+          ...(overlaySafeSettings ? { settings: overlaySafeSettings } : {}),
+          history: [],
+          lastCaptureDataUrl: null
+        };
+      }
 
       this.overlayWindow.webContents.send(channel, slimPayload);
     }
   }
 
   public destroyAll(): void {
+    if (this.overlayPersistTimer) {
+      clearTimeout(this.overlayPersistTimer);
+      this.overlayPersistTimer = null;
+    }
     for (const win of [this.selectorWindow, this.overlayWindow, this.deckWindow]) {
       if (win && !win.isDestroyed()) {
         win.destroy();

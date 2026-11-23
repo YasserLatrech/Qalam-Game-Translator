@@ -26,35 +26,40 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
         height: '100vh',
         display: 'flex',
         flexDirection: 'column',
-        justifyContent: 'flex-end',
+        justifyContent: isUnlocked ? 'space-between' : 'flex-end',
+        overflow: 'hidden',
         padding: isUnlocked ? '6px' : '4px 8px',
-        border: isUnlocked ? '2px dashed #FFB020' : 'none',
-        borderRadius: '8px',
-        background: isUnlocked ? 'rgba(255, 176, 32, 0.06)' : 'transparent'
+        border: isUnlocked ? '2px dashed #E5A95E' : 'none',
+        borderRadius: '10px',
+        background: isUnlocked ? 'rgba(229, 169, 94, 0.06)' : 'transparent'
       }}
     >
-      {/* Drag & Lock Bar shown ONLY when unlocked (Alt+L) */}
+      {/* Drag & Lock Bar pinned cleanly at top when unlocked (Alt+L) — never clipped off-screen */}
       {isUnlocked && (
         <div
           dir="rtl"
           style={{
+            flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             padding: '7px 14px',
             marginBottom: '6px',
-            borderRadius: '8px',
-            background: 'rgba(16, 17, 20, 0.94)',
-            border: '1px solid rgba(255, 255, 255, 0.22)',
-            color: '#F3F4F6',
-            fontSize: '14.5px',
+            borderRadius: '9px',
+            background: 'rgba(13, 15, 19, 0.94)',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+            color: '#F2EFE9',
+            fontSize: '13.5px',
             fontWeight: 600,
             WebkitAppRegion: 'drag'
           } as React.CSSProperties}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Move size={16} />
-            <span>اسحب لتحريك مكان الترجمة أو غيّر حجم الإطار من الحواف</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <Move size={15} color="#E5A95E" style={{ flexShrink: 0 }} />
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              اسحب لتحريك مكان الترجمة أو غيّر حجم الإطار من الحواف
+            </span>
           </div>
 
           <button
@@ -63,23 +68,24 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
             style={
               {
                 WebkitAppRegion: 'no-drag',
+                flexShrink: 0,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
                 padding: '5px 12px',
-                borderRadius: '6px',
+                borderRadius: '7px',
                 border: 'none',
-                background: '#F3F4F6',
-                color: '#101114',
+                background: '#F2EFE9',
+                color: '#0B0C0F',
                 fontWeight: 700,
-                fontSize: '13.5px',
+                fontSize: '13px',
                 cursor: 'pointer'
               } as React.CSSProperties
             }
           >
             <Lock size={14} />
             <span>
-              تثبيت للّعبة <bdi dir="ltr">(Alt+L)</bdi>
+              تثبيت للّعبة <bdi dir="ltr">({settings.hotkeys.toggleOverlayLock})</bdi>
             </span>
           </button>
         </div>
@@ -89,15 +95,24 @@ export const SubtitleOverlayView: React.FC<SubtitleOverlayViewProps> = ({
         style={
           {
             width: '100%',
+            flex: isUnlocked ? 1 : undefined,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            overflowY: isUnlocked ? 'auto' : 'visible',
             WebkitAppRegion: isUnlocked ? 'drag' : 'no-drag'
           } as React.CSSProperties
         }
       >
-        <SubtitleRendererCard
-          appearance={settings.appearance}
-          overlayState={overlayState}
-          hideWhenEmpty={!isUnlocked}
-        />
+        <div style={{ marginTop: 'auto', width: '100%' }}>
+          <SubtitleRendererCard
+            appearance={settings.appearance}
+            overlayState={overlayState}
+            selectRegionHotkey={settings.hotkeys.selectRegion}
+            translateOnceHotkey={settings.hotkeys.translateOnce}
+            hideWhenEmpty={!isUnlocked}
+          />
+        </div>
       </div>
     </div>
   );

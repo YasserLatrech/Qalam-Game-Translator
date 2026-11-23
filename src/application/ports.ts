@@ -3,6 +3,7 @@ import type {
   AiProviderId,
   AppSettings,
   CaptureRegion,
+  LicenseState,
   OcrLineBox,
   SourceOcrLanguage,
   StructuredOcrResult
@@ -24,14 +25,20 @@ export interface CapturedFrame extends BitmapFrame {
 
 export interface DirectRegionOcrResult extends StructuredOcrResult {
   previewDataUrl?: string;
+  blank?: boolean;
 }
 
 export interface ScreenCapturePort {
   captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame>;
   captureFullFrame(
     region: CaptureRegion | null,
-    options?: { includePng?: boolean }
+    options?: {
+      includePng?: boolean;
+      includeVisionJpeg?: boolean;
+      gdiReportedBlank?: boolean;
+    }
   ): Promise<CapturedFrame>;
+  canUseDirectGdiCapture?(region: CaptureRegion | null): boolean;
 }
 
 export interface LocalOcrPort {
@@ -52,6 +59,11 @@ export interface AiTranslatorPort {
   supportsVision(settings: AppSettings): boolean;
   isConfigured(settings: AppSettings): boolean;
   resetCooldowns?(): void;
+  testConnection?(
+    userPrompt: string,
+    systemPrompt: string,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload>;
   translateFromVision(
     imageBase64: string,
     systemPrompt: string,
@@ -68,6 +80,11 @@ export interface AiTranslatorPort {
 export interface ConfigStorePort {
   load(): Promise<AppSettings>;
   save(settings: AppSettings): Promise<void>;
+}
+
+export interface LicenseVerifierPort {
+  activate(licenseKey: string, deviceName?: string): Promise<LicenseState>;
+  deactivate(current: LicenseState): Promise<LicenseState>;
 }
 
 export class AppError extends Error {

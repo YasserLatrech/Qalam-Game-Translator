@@ -267,7 +267,7 @@ export const RegionSelectorView: React.FC = () => {
           left: 0,
           right: 0,
           height: '1px',
-          background: 'rgba(255, 176, 32, 0.34)',
+          background: 'rgba(229, 169, 94, 0.34)',
           pointerEvents: 'none',
           willChange: 'transform'
         }}
@@ -281,7 +281,7 @@ export const RegionSelectorView: React.FC = () => {
           bottom: 0,
           left: 0,
           width: '1px',
-          background: 'rgba(255, 176, 32, 0.34)',
+          background: 'rgba(229, 169, 94, 0.34)',
           pointerEvents: 'none',
           willChange: 'transform'
         }}
@@ -299,19 +299,19 @@ export const RegionSelectorView: React.FC = () => {
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
-          padding: '11px 22px',
+          padding: '10px 20px',
           borderRadius: '12px',
-          background: 'rgba(16, 17, 20, 0.94)',
-          border: '1px solid rgba(255, 255, 255, 0.22)',
-          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.65)',
-          color: '#F3F4F6',
-          fontSize: '16px',
+          background: 'rgba(13, 15, 19, 0.94)',
+          border: '1px solid rgba(255, 255, 255, 0.16)',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.68)',
+          color: '#F2EFE9',
+          fontSize: '15px',
           fontWeight: 600,
           lineHeight: 1.45,
           pointerEvents: 'none'
         }}
       >
-        <Crosshair size={20} color="#34D399" />
+        <Crosshair size={18} color="#E5A95E" />
         <span>اسحب بالماوس حول مكان حوار اللعبة لتترجمه فوراً</span>
         <span
           style={{
@@ -320,13 +320,13 @@ export const RegionSelectorView: React.FC = () => {
             gap: '7px',
             marginRight: '6px',
             paddingRight: '12px',
-            borderRight: '1px solid rgba(255, 255, 255, 0.16)',
-            color: '#A6ACB8',
-            fontSize: '14px',
+            borderRight: '1px solid rgba(255, 255, 255, 0.14)',
+            color: '#A3A8B5',
+            fontSize: '13.5px',
             fontWeight: 500
           }}
         >
-          <span className="kbd-badge" style={{ color: '#F3F4F6', fontWeight: 600 }}>
+          <span className="kbd-badge" style={{ color: '#F2EFE9', fontWeight: 600 }}>
             Esc
           </span>
           <span>للإلغاء</span>
@@ -341,8 +341,9 @@ export const RegionSelectorView: React.FC = () => {
           position: 'fixed',
           left: 0,
           top: 0,
-          border: '2px solid #FFB020',
-          borderRadius: '3px',
+          border: '2px solid #E5A95E',
+          borderRadius: '4px',
+          boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.55)',
           pointerEvents: 'none',
           zIndex: 10,
           willChange: 'transform, width, height'
@@ -356,12 +357,13 @@ export const RegionSelectorView: React.FC = () => {
             top: '-28px',
             left: 0,
             padding: '3px 8px',
-            borderRadius: '4px',
-            background: '#FFB020',
-            color: '#0B0C0E',
+            borderRadius: '5px',
+            background: '#E5A95E',
+            color: '#0B0C0F',
             fontSize: '11.5px',
             fontWeight: 700,
-            whiteSpace: 'nowrap'
+            whiteSpace: 'nowrap',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)'
           }}
         >
           0 × 0 px

@@ -1,7 +1,11 @@
 import React from 'react';
 import { Square, Volume2, VolumeX } from 'lucide-react';
 import type { AppSettings, ArabicVoiceId } from '../../../../shared/types';
-import { ARABIC_VOICES } from '../../../constants/deckPresets';
+import {
+  INSTANT_FREE_VOICES,
+  STUDIO_KEY_VOICES
+} from '../../../constants/deckPresets';
+import { getMissingKeyVoiceHint } from '../../../utils/friendlyLabels';
 import { KbdBadge } from '../../../components/ui/KbdBadge';
 import { SectionHeader } from '../../../components/ui/SectionHeader';
 import { ToggleSwitch } from '../../../components/ui/ToggleSwitch';
@@ -11,21 +15,26 @@ interface VoiceStudioPanelProps {
   isSpeaking: boolean;
   isPreviewingVoice: boolean;
   onPatchSettings: (patch: Partial<AppSettings>) => void;
+  onSetVolume: (volume: number) => void;
+  onSetRate: (rate: number) => void;
   onPreviewOrStop: () => void;
 }
 
 /**
- * Companion Bento panel for Arabic neural voice selection, live auditioning,
- * and volume/rate mastering controls.
+ * Companion Bento panel for Arabic neural voice selection (cleanly separated between
+ * ready-now free voices and optional key-powered voices) plus optimistic volume/rate controls.
  */
 export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
   settings,
   isSpeaking,
   isPreviewingVoice,
   onPatchSettings,
+  onSetVolume,
+  onSetRate,
   onPreviewOrStop
 }) => {
   const { voice, hotkeys } = settings;
+  const missingKeyHint = getMissingKeyVoiceHint(voice.voiceId, settings);
 
   const updateVoice = (patch: Partial<AppSettings['voice']>) => {
     onPatchSettings({
@@ -40,7 +49,7 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
     <section className="ag-card deck-panel deck-panel--fill">
       <SectionHeader
         title="القراءة الصوتية"
-        subtitle="صوت نسائي عربي طبيعي ومباشر."
+        subtitle="صوت عربي طبيعي يقرأ الحوارات أثناء اللعب."
         titleAccessory={<KbdBadge shortcut={hotkeys.toggleVoice} />}
         leadingAccessory={
           <ToggleSwitch
@@ -77,18 +86,28 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
       />
 
       <div>
-        <label className="field-label">الصوت النسائي:</label>
+        <label className="field-label">اختيار الصوت:</label>
         <select
           className="ag-select"
           value={voice.voiceId}
           onChange={(e) => updateVoice({ voiceId: e.target.value as ArabicVoiceId })}
         >
-          {ARABIC_VOICES.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.label}
-            </option>
-          ))}
+          <optgroup label="أصوات جاهزة مجاناً الآن (بدون إعداد)">
+            {INSTANT_FREE_VOICES.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="أصوات استوديو متقدمة (عند إضافة مفتاح خاص)">
+            {STUDIO_KEY_VOICES.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </optgroup>
         </select>
+        {missingKeyHint && <p className="inline-hint-warn">{missingKeyHint}</p>}
       </div>
 
       <div className="deck-grid-2">
@@ -103,7 +122,10 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
             min={10}
             max={100}
             value={Math.round(voice.volume * 100)}
-            onChange={(e) => updateVoice({ volume: Number(e.target.value) / 100 })}
+            style={{
+              ['--range-pct' as string]: `${Math.round(((voice.volume * 100 - 10) / 90) * 100)}%`
+            }}
+            onChange={(e) => onSetVolume(Number(e.target.value) / 100)}
           />
         </div>
 
@@ -118,19 +140,28 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
             min={80}
             max={135}
             value={Math.round(voice.rate * 100)}
-            onChange={(e) => updateVoice({ rate: Number(e.target.value) / 100 })}
+            style={{
+              ['--range-pct' as string]: `${Math.round(((voice.rate * 100 - 80) / 55) * 100)}%`
+            }}
+            onChange={(e) => onSetRate(Number(e.target.value) / 100)}
           />
         </div>
       </div>
 
-      <label className="inline-check-label" style={{ color: 'var(--text-secondary)' }}>
-        <input
-          type="checkbox"
-          checked={voice.readChoices}
-          onChange={(e) => updateVoice({ readChoices: e.target.checked })}
-        />
+      <div
+        className="switch-row"
+        onClick={() => updateVoice({ readChoices: !voice.readChoices })}
+      >
         <span>قراءة خيارات اللاعب صوتياً عند ظهورها</span>
-      </label>
+        <span onClick={(e) => e.stopPropagation()}>
+          <ToggleSwitch
+            size="sm"
+            checked={voice.readChoices}
+            label="قراءة خيارات اللاعب صوتياً عند ظهورها"
+            onToggle={() => updateVoice({ readChoices: !voice.readChoices })}
+          />
+        </span>
+      </div>
     </section>
   );
 };

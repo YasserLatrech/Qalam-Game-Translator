@@ -97,6 +97,43 @@ export interface GlossaryEntry {
   genderHint?: 'male' | 'female' | 'neutral';
 }
 
+export interface GameProfile {
+  id: string;
+  name: string;
+  gameGenre: GameGenrePreset;
+  sourceLanguage: SourceOcrLanguage;
+  arabicStyle: ArabicStyleMode;
+  captureRegion: CaptureRegion | null;
+  overlayBounds: OverlayBounds | null;
+  updatedAt: number;
+}
+
+export type LicensePlanTier = 'free' | 'pro';
+export type LicenseProviderId = 'lemonsqueezy' | 'gumroad' | 'custom_gateway';
+
+export interface LicenseState {
+  tier: LicensePlanTier;
+  provider: LicenseProviderId | null;
+  status: 'inactive' | 'active' | 'expired' | 'invalid';
+  licenseKeyMasked: string;
+  instanceId: string;
+  customerLabel: string;
+  verifiedAt: number | null;
+}
+
+export interface MonetizationPublicStatus {
+  supportUrl: string;
+  proCheckoutUrl: string;
+  cloudPassUrl: string;
+  repoUrl: string;
+  licenseProvider: LicenseProviderId;
+  isCheckoutConfigured: boolean;
+  isSupportConfigured: boolean;
+  isCloudPassConfigured: boolean;
+  isLicenseStoreConfigured: boolean;
+  freeProfileLimit: number;
+}
+
 export interface TranslatedChoice {
   index: number;
   arabic: string;
@@ -194,6 +231,10 @@ export interface AppSettings {
   overlayBounds: OverlayBounds | null;
   overlayVisible: boolean;
   overlayLocked: boolean;
+  onboardingDismissed?: boolean;
+  activeProfileId?: string | null;
+  profiles?: GameProfile[];
+  license?: LicenseState;
   credentials: ProviderCredentials;
   appearance: OverlayAppearance;
   voice: VoiceSettings;
@@ -217,6 +258,8 @@ export interface RuntimeSnapshot {
   history: DialogueTranslation[];
   lastCaptureDataUrl: string | null;
   openGptStatus?: OpenGptStatusInfo;
+  monetization?: MonetizationPublicStatus;
+  hotkeyConflicts?: Array<keyof HotkeyConfig>;
 }
 
 export interface VoiceAudioPayload {
@@ -264,6 +307,16 @@ export interface QalamIpcBridge {
   testProviderConnection: () => Promise<ApiResponse<{ latencyMs: number; sampleArabic: string }>>;
   previewVoice: (sampleText?: string) => Promise<ApiResponse<boolean>>;
   stopVoice: () => Promise<ApiResponse<boolean>>;
+  saveGameProfile: (name: string) => Promise<ApiResponse<GameProfile>>;
+  loadGameProfile: (profileId: string) => Promise<ApiResponse<AppSettings>>;
+  deleteGameProfile: (profileId: string) => Promise<ApiResponse<AppSettings>>;
+  exportHistory: (format: 'txt' | 'srt') => Promise<ApiResponse<{ filePath: string; count: number }>>;
+  exportGlossary: () => Promise<ApiResponse<{ filePath: string; count: number }>>;
+  importGlossary: () => Promise<ApiResponse<{ added: number; total: number }>>;
+  activateLicense: (licenseKey: string) => Promise<ApiResponse<LicenseState>>;
+  deactivateLicense: () => Promise<ApiResponse<LicenseState>>;
+  openExternalUrl: (url: string) => Promise<ApiResponse<boolean>>;
+  minimizeDeckForPlay: () => Promise<ApiResponse<boolean>>;
   onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => () => void;
   onVoiceAudio: (callback: (payload: VoiceAudioPayload) => void) => () => void;
   onVoiceStop: (callback: () => void) => () => void;

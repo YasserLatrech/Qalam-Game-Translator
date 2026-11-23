@@ -151,6 +151,10 @@ export class FrameStabilityDetector {
     return this.lastTriggerForcedByCeiling;
   }
 
+  public isActivelyStabilizing(): boolean {
+    return this.consecutiveStabilizing > 0;
+  }
+
   public evaluate(currentGrid: Uint8Array): StabilityVerdict {
     if (!this.previousGrid) {
       this.previousGrid = currentGrid;

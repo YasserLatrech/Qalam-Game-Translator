@@ -457,6 +457,149 @@ export class OpenGptProvider implements AiTranslatorPort {
     return { ...emergencyPayload, isFallback: true };
   }
 
+  /**
+   * Direct connectivity check used by "تجربة الآن": verifies user-entered keys strictly
+   * without silently masquerading a bad key behind free fallback mirrors.
+   */
+  public async testConnection(
+    userPrompt: string,
+    systemPrompt: string,
+    settings: AppSettings
+  ): Promise<AiStructuredPayload> {
+    this.resetCooldowns();
+    const keys = this.keyResolver(settings);
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt }
+    ];
+
+    const hasAnyCloudKey = Boolean(
+      keys.openaiKey ||
+        keys.geminiKey ||
+        keys.openrouterKey ||
+        keys.groqKey ||
+        keys.deepseekKey ||
+        keys.ollamaKey
+    );
+
+    if (!hasAnyCloudKey) {
+      return this.translateFromText(userPrompt, systemPrompt, settings);
+    }
+
+    if (keys.openaiKey) {
+      const res = await this.callOpenAiCompat(
+        'openai',
+        'https://api.openai.com/v1/chat/completions',
+        keys.openaiKey,
+        settings.credentials.openaiModel.trim() || 'gpt-4.1-mini',
+        messages,
+        { temperature: 0.25, maxTokens: 400, jsonObject: true, timeoutMs: 7000 }
+      );
+      if (res) return res;
+      throw new AppError(
+        'OpenAI key verification failed',
+        'KEY_TEST_FAILED',
+        'تعذر التحقق من مفتاح OpenAI — تأكد أن المفتاح صحيح وفيه رصيد صالح'
+      );
+    }
+
+    if (keys.geminiKey) {
+      const gem = await callGeminiGenerateContent({
+        apiKey: keys.geminiKey,
+        model: settings.credentials.geminiModel,
+        systemPrompt,
+        parts: [{ text: userPrompt }],
+        temperature: 0.22,
+        timeoutMs: 7500,
+        fetchImpl: this.fetchFn
+      });
+      if (gem.payload) return gem.payload;
+      throw new AppError(
+        gem.errorMessage ?? `Gemini HTTP ${gem.status}`,
+        'KEY_TEST_FAILED',
+        gem.status === 400 || gem.status === 401 || gem.status === 403
+          ? 'مفتاح Google Gemini غير صالح أو منتهي الصلاحية — تأكد من نسخه كاملاً'
+          : gem.status === 429
+            ? 'تم تجاوز الحد المجاني المؤقت لمفتاح Gemini — انتظر دقيقة ثم أعد المحاولة'
+            : 'تعذر الاتصال بخدمة Gemini — تأكد من الإنترنت وصحة المفتاح'
+      );
+    }
+
+    if (keys.openrouterKey) {
+      const outcome = await executeOpenRouterCascade({
+        apiKey: keys.openrouterKey,
+        preferredModelRaw: settings.credentials.openrouterModel,
+        messages,
+        isVision: false,
+        breaker: this.breaker,
+        fetchImpl: this.fetchFn
+      });
+      if (outcome?.payload) return outcome.payload;
+      throw new AppError(
+        'OpenRouter key verification failed',
+        'KEY_TEST_FAILED',
+        'تعذر التحقق من مفتاح OpenRouter — تأكد من صحة المفتاح أو رصيده'
+      );
+    }
+
+    if (keys.groqKey) {
+      const res = await this.callOpenAiCompat(
+        'groq',
+        'https://api.groq.com/openai/v1/chat/completions',
+        keys.groqKey,
+        settings.credentials.groqModel.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct',
+        messages,
+        { temperature: 0.25, maxTokens: 400, jsonObject: false, timeoutMs: 6500 }
+      );
+      if (res) return res;
+      throw new AppError(
+        'Groq key verification failed',
+        'KEY_TEST_FAILED',
+        'مفتاح Groq غير صالح أو تعذر الوصول للخدمة — تأكد من المفتاح والإنترنت'
+      );
+    }
+
+    if (keys.deepseekKey) {
+      const res = await this.callOpenAiCompat(
+        'deepseek',
+        'https://api.deepseek.com/chat/completions',
+        keys.deepseekKey,
+        settings.credentials.deepseekModel.trim() || 'deepseek-chat',
+        messages,
+        { temperature: 0.25, maxTokens: 400, jsonObject: true, timeoutMs: 7000 }
+      );
+      if (res) return res;
+      throw new AppError(
+        'DeepSeek key verification failed',
+        'KEY_TEST_FAILED',
+        'تعذر التحقق من مفتاح DeepSeek — تأكد من المفتاح والرصيد'
+      );
+    }
+
+    const ollamaKey = keys.ollamaKey ?? '';
+    const ollamaCloud = resolveOllamaEndpointAndModel(settings, ollamaKey);
+    const res = await this.callOpenAiCompat(
+      'ollama:cloud',
+      ollamaCloud.endpoint,
+      ollamaKey,
+      ollamaCloud.model,
+      messages,
+      {
+        temperature: 0.22,
+        maxTokens: 400,
+        jsonObject: true,
+        timeoutMs: 8000,
+        reasoningEffort: 'none'
+      }
+    );
+    if (res) return res;
+    throw new AppError(
+      'Ollama Cloud key verification failed',
+      'KEY_TEST_FAILED',
+      'تعذر التحقق من مفتاح Ollama Cloud — تأكد من المفتاح واسم الموديل'
+    );
+  }
+
   private async callGemini(
     apiKey: string,
     model: string,

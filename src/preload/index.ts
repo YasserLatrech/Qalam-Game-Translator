@@ -4,6 +4,8 @@ import type {
   AppSettings,
   CaptureRegion,
   DialogueTranslation,
+  GameProfile,
+  LicenseState,
   QalamIpcBridge,
   RuntimeSnapshot,
   SampleSceneInput,
@@ -56,6 +58,44 @@ const bridge: QalamIpcBridge = {
 
   stopVoice: () =>
     ipcRenderer.invoke('qalam:stop-voice') as Promise<ApiResponse<boolean>>,
+
+  saveGameProfile: (name: string) =>
+    ipcRenderer.invoke('qalam:save-profile', name) as Promise<ApiResponse<GameProfile>>,
+
+  loadGameProfile: (profileId: string) =>
+    ipcRenderer.invoke('qalam:load-profile', profileId) as Promise<ApiResponse<AppSettings>>,
+
+  deleteGameProfile: (profileId: string) =>
+    ipcRenderer.invoke('qalam:delete-profile', profileId) as Promise<ApiResponse<AppSettings>>,
+
+  exportHistory: (format: 'txt' | 'srt') =>
+    ipcRenderer.invoke('qalam:export-history', format) as Promise<
+      ApiResponse<{ filePath: string; count: number }>
+    >,
+
+  exportGlossary: () =>
+    ipcRenderer.invoke('qalam:export-glossary') as Promise<
+      ApiResponse<{ filePath: string; count: number }>
+    >,
+
+  importGlossary: () =>
+    ipcRenderer.invoke('qalam:import-glossary') as Promise<
+      ApiResponse<{ added: number; total: number }>
+    >,
+
+  activateLicense: (licenseKey: string) =>
+    ipcRenderer.invoke('qalam:activate-license', licenseKey) as Promise<
+      ApiResponse<LicenseState>
+    >,
+
+  deactivateLicense: () =>
+    ipcRenderer.invoke('qalam:deactivate-license') as Promise<ApiResponse<LicenseState>>,
+
+  openExternalUrl: (url: string) =>
+    ipcRenderer.invoke('qalam:open-external', url) as Promise<ApiResponse<boolean>>,
+
+  minimizeDeckForPlay: () =>
+    ipcRenderer.invoke('qalam:minimize-deck') as Promise<ApiResponse<boolean>>,
 
   onSnapshotChanged: (callback: (snapshot: RuntimeSnapshot) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: RuntimeSnapshot) => {

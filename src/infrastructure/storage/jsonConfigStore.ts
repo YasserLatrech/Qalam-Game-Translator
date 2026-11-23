@@ -10,6 +10,7 @@ import type { AppSettings } from '../../shared/types';
 
 export class JsonConfigStore implements ConfigStorePort {
   private readonly filePath: string;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(baseDir: string) {
     this.filePath = path.join(baseDir, 'qalam-settings.json');
@@ -69,11 +70,16 @@ export class JsonConfigStore implements ConfigStorePort {
     }
   }
 
-  public async save(settings: AppSettings): Promise<void> {
-    const dir = path.dirname(this.filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const tempPath = `${this.filePath}.tmp`;
-    await fs.writeFile(tempPath, JSON.stringify(settings, null, 2), 'utf-8');
-    await fs.rename(tempPath, this.filePath);
+  public save(settings: AppSettings): Promise<void> {
+    const payload = JSON.stringify(settings, null, 2);
+    const nextWrite = this.writeQueue.then(async () => {
+      const dir = path.dirname(this.filePath);
+      await fs.mkdir(dir, { recursive: true });
+      const tempPath = `${this.filePath}.tmp`;
+      await fs.writeFile(tempPath, payload, 'utf-8');
+      await fs.rename(tempPath, this.filePath);
+    });
+    this.writeQueue = nextWrite.catch(() => undefined);
+    return nextWrite;
   }
 }

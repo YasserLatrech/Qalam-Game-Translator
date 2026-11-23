@@ -20,6 +20,10 @@ export type NativeGdiCaptureFn = (
   height: number
 ) => Promise<Buffer>;
 
+export type NativeGridProbeFn = (
+  region: CaptureRegion | null
+) => Promise<BitmapFrame | null>;
+
 /**
  * Checks whether an RGBA/BGRA buffer is completely black (all RGB bytes == 0),
  * which occurs on Windows when Chromium's WGC capturer returns an uninitialized first frame.
@@ -51,11 +55,71 @@ interface GrabbedCrop {
 export class ElectronScreenCapture implements ScreenCapturePort {
   private beforeCaptureHook: (() => Promise<() => void>) | null = null;
   private desktopCapturerWorks = true;
+  private nativeProbeWorks = true;
+  private lastRegionKey = '';
+  private lastGrabSource: 'desktopCapturer' | 'gdiFallback' = 'desktopCapturer';
 
-  constructor(private readonly nativeGdiFallback?: NativeGdiCaptureFn) {}
+  constructor(
+    private readonly nativeGdiFallback?: NativeGdiCaptureFn,
+    private readonly nativeGridProbe?: NativeGridProbeFn
+  ) {}
+
+  private syncRegionKey(region: CaptureRegion | null): void {
+    const key = region
+      ? `${region.displayId}:${region.x}:${region.y}:${region.width}:${region.height}`
+      : 'full-default';
+    if (key !== this.lastRegionKey) {
+      this.lastRegionKey = key;
+      this.nativeProbeWorks = true;
+      this.desktopCapturerWorks = true;
+    }
+  }
 
   public setManualCloakHook(hook: (() => Promise<() => void>) | null): void {
     this.beforeCaptureHook = hook;
+  }
+
+  private resolvePhysicalDisplayRect(
+    targetDisplay: Display,
+    dipRect: { x: number; y: number; width: number; height: number }
+  ): { x: number; y: number; width: number; height: number } {
+    const dipToScreenRect = (
+      screen as unknown as {
+        dipToScreenRect?: (
+          win: null,
+          rect: { x: number; y: number; width: number; height: number }
+        ) => { x: number; y: number; width: number; height: number };
+      }
+    ).dipToScreenRect;
+
+    if (typeof dipToScreenRect === 'function') {
+      try {
+        const phys = dipToScreenRect(null, {
+          x: Math.round(dipRect.x),
+          y: Math.round(dipRect.y),
+          width: Math.max(20, Math.round(dipRect.width)),
+          height: Math.max(20, Math.round(dipRect.height))
+        });
+        if (phys && phys.width > 0 && phys.height > 0) {
+          return phys;
+        }
+      } catch {
+        // Fall through to single-display scale math if screen helper unavailable
+      }
+    }
+
+    const scale = targetDisplay.scaleFactor || 1;
+    return {
+      x: Math.round(dipRect.x * scale),
+      y: Math.round(dipRect.y * scale),
+      width: Math.max(20, Math.round(dipRect.width * scale)),
+      height: Math.max(20, Math.round(dipRect.height * scale))
+    };
+  }
+
+  public canUseDirectGdiCapture(region: CaptureRegion | null): boolean {
+    this.syncRegionKey(region);
+    return this.nativeProbeWorks;
   }
 
   public async getPhysicalCaptureBounds(
@@ -126,9 +190,13 @@ export class ElectronScreenCapture implements ScreenCapturePort {
 
     if (this.nativeGdiFallback) {
       try {
-        const absX = Math.round(targetDisplay.bounds.x * scale);
-        const absY = Math.round(targetDisplay.bounds.y * scale);
-        const pngBuf = await this.nativeGdiFallback(absX, absY, physWidth, physHeight);
+        const physDisplay = this.resolvePhysicalDisplayRect(targetDisplay, targetDisplay.bounds);
+        const pngBuf = await this.nativeGdiFallback(
+          physDisplay.x,
+          physDisplay.y,
+          physWidth,
+          physHeight
+        );
         const gdiImg = nativeImage.createFromBuffer(pngBuf);
         const gdiSize = gdiImg.getSize();
         if (gdiSize.width > 0 && gdiSize.height > 0 && !gdiImg.isEmpty()) {
@@ -168,8 +236,9 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     absScreenY: number;
   } {
     const scale = targetDisplay.scaleFactor || 1;
-    const physFullW = Math.max(1, Math.round(targetDisplay.bounds.width * scale));
-    const physFullH = Math.max(1, Math.round(targetDisplay.bounds.height * scale));
+    const physDisplay = this.resolvePhysicalDisplayRect(targetDisplay, targetDisplay.bounds);
+    const physFullW = Math.max(1, physDisplay.width || Math.round(targetDisplay.bounds.width * scale));
+    const physFullH = Math.max(1, physDisplay.height || Math.round(targetDisplay.bounds.height * scale));
     const ratioX = fullWidth / physFullW;
     const ratioY = fullHeight / physFullH;
 
@@ -177,20 +246,30 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     let cropY: number;
     let cropW: number;
     let cropH: number;
+    let absScreenX: number;
+    let absScreenY: number;
 
     if (region) {
-      const relX = region.x - targetDisplay.bounds.x;
-      const relY = region.y - targetDisplay.bounds.y;
-      cropX = Math.round(relX * scale * ratioX);
-      cropY = Math.round(relY * scale * ratioY);
-      cropW = Math.round(region.width * scale * ratioX);
-      cropH = Math.round(region.height * scale * ratioY);
+      const physReg = this.resolvePhysicalDisplayRect(targetDisplay, region);
+      const relPhysX = physReg.x - physDisplay.x;
+      const relPhysY = physReg.y - physDisplay.y;
+      cropX = Math.round(relPhysX * ratioX);
+      cropY = Math.round(relPhysY * ratioY);
+      cropW = Math.round(physReg.width * ratioX);
+      cropH = Math.round(physReg.height * ratioY);
+
+      const clampedPhysX = Math.max(0, Math.min(physFullW - 20, relPhysX));
+      const clampedPhysY = Math.max(0, Math.min(physFullH - 20, relPhysY));
+      absScreenX = physDisplay.x + clampedPhysX;
+      absScreenY = physDisplay.y + clampedPhysY;
     } else {
       // Default lower 32% subtitle zone if user hasn't drawn a custom box yet
       cropX = Math.round(fullWidth * 0.08);
       cropY = Math.round(fullHeight * 0.65);
       cropW = Math.round(fullWidth * 0.84);
       cropH = Math.round(fullHeight * 0.3);
+      absScreenX = physDisplay.x + Math.round(physFullW * 0.08);
+      absScreenY = physDisplay.y + Math.round(physFullH * 0.65);
     }
 
     const minDim = Math.max(8, Math.round(20 * Math.min(ratioX, ratioY)));
@@ -198,17 +277,6 @@ export class ElectronScreenCapture implements ScreenCapturePort {
     const safeY = Math.max(0, Math.min(fullHeight - minDim, cropY));
     const safeW = Math.max(minDim, Math.min(fullWidth - safeX, cropW));
     const safeH = Math.max(minDim, Math.min(fullHeight - safeY, cropH));
-
-    // Physical coordinates for GDI fallback
-    const physCropX = region
-      ? Math.max(0, Math.round((region.x - targetDisplay.bounds.x) * scale))
-      : Math.round(physFullW * 0.08);
-    const physCropY = region
-      ? Math.max(0, Math.round((region.y - targetDisplay.bounds.y) * scale))
-      : Math.round(physFullH * 0.65);
-
-    const absScreenX = Math.round(targetDisplay.bounds.x * scale) + physCropX;
-    const absScreenY = Math.round(targetDisplay.bounds.y * scale) + physCropY;
 
     return { safeX, safeY, safeW, safeH, absScreenX, absScreenY };
   }
@@ -302,6 +370,7 @@ export class ElectronScreenCapture implements ScreenCapturePort {
 
       if (captured) {
         this.desktopCapturerWorks = true;
+        this.lastGrabSource = 'desktopCapturer';
         return captured;
       }
 
@@ -324,6 +393,7 @@ export class ElectronScreenCapture implements ScreenCapturePort {
         const fallbackImg = nativeImage.createFromBuffer(pngBuf);
         const fbSize = fallbackImg.getSize();
         if (fbSize.width > 0 && fbSize.height > 0 && !fallbackImg.isEmpty()) {
+          this.lastGrabSource = 'gdiFallback';
           return {
             image: fallbackImg,
             width: fbSize.width,
@@ -344,7 +414,20 @@ export class ElectronScreenCapture implements ScreenCapturePort {
   }
 
   public async captureBitmapOnly(region: CaptureRegion | null): Promise<BitmapFrame> {
+    this.syncRegionKey(region);
+    // Ultra-fast native Win32 BitBlt region probe (<1ms, zero full-screen DXGI duplication contention)
+    if (this.nativeGridProbe && this.nativeProbeWorks) {
+      const probed = await this.nativeGridProbe(region);
+      if (probed) {
+        return probed;
+      }
+    }
+
     const { width, height, bitmap } = await this.grabCroppedImage(region, true);
+    if (this.nativeGridProbe && this.nativeProbeWorks && this.lastGrabSource === 'desktopCapturer') {
+      // DesktopCapturer succeeded where native GDI BitBlt returned blank (e.g. hardware-protected surface)
+      this.nativeProbeWorks = false;
+    }
     return {
       width,
       height,
@@ -354,12 +437,26 @@ export class ElectronScreenCapture implements ScreenCapturePort {
 
   public async captureFullFrame(
     region: CaptureRegion | null,
-    options?: { includePng?: boolean }
+    options?: {
+      includePng?: boolean;
+      includeVisionJpeg?: boolean;
+      gdiReportedBlank?: boolean;
+    }
   ): Promise<CapturedFrame> {
+    this.syncRegionKey(region);
     const restoreCloak = this.beforeCaptureHook ? await this.beforeCaptureHook() : null;
     try {
       const { image: cropped, width: rawWidth, height: rawHeight, bitmap: rawBmp } =
         await this.grabCroppedImage(region, false);
+
+      if (
+        options?.gdiReportedBlank &&
+        this.nativeGridProbe &&
+        this.nativeProbeWorks &&
+        this.lastGrabSource === 'desktopCapturer'
+      ) {
+        this.nativeProbeWorks = false;
+      }
 
       // Keep Vision/OCR crisp without bloated multi-megabyte payloads (~18-45 KB JPEG for instant Vision upload)
       let processedImg: NativeImage = cropped;
@@ -378,7 +475,10 @@ export class ElectronScreenCapture implements ScreenCapturePort {
         });
       }
 
-      const visionJpegBase64 = processedImg.toJPEG(88).toString('base64');
+      const visionJpegBase64 =
+        options?.includeVisionJpeg === false
+          ? undefined
+          : processedImg.toJPEG(88).toString('base64');
       // Skip expensive synchronous PNG compression in pure AI Vision mode (saves ~15-35ms CPU & MBs per frame)
       const pngBase64 =
         options?.includePng === false ? '' : processedImg.toPNG().toString('base64');

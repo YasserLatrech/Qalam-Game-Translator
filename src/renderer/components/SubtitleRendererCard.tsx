@@ -8,6 +8,8 @@ import type {
 interface SubtitleRendererCardProps {
   appearance: OverlayAppearance;
   overlayState: OverlayTranslationState;
+  selectRegionHotkey?: string;
+  translateOnceHotkey?: string;
   isPreviewStage?: boolean;
   hideWhenEmpty?: boolean;
 }
@@ -15,6 +17,8 @@ interface SubtitleRendererCardProps {
 export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
   appearance,
   overlayState,
+  selectRegionHotkey = 'Alt+R',
+  translateOnceHotkey: _translateOnceHotkey = 'Alt+Q',
   isPreviewStage = false,
   hideWhenEmpty = false
 }) => {
@@ -42,21 +46,24 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
     if (appearance.theme === 'rpg_frame') {
       return {
         background: `rgba(11, 13, 18, ${appearance.bgOpacity})`,
-        border: '1.5px solid rgba(255, 176, 32, 0.55)',
+        border: '1.5px solid rgba(229, 169, 94, 0.56)',
         boxShadow:
-          '0 10px 30px rgba(0,0,0,0.65), inset 0 0 0 1px rgba(255,255,255,0.06)',
-        borderRadius: '4px',
-        padding: '16px 24px 14px'
+          '0 12px 32px rgba(0,0,0,0.68), inset 0 0 0 1px rgba(255,255,255,0.06)',
+        borderRadius: '5px',
+        padding: '15px 24px 13px'
       };
     }
 
     // Default: cinema_box
     return {
-      background: `rgba(8, 10, 14, ${appearance.bgOpacity})`,
-      border: '1px solid rgba(255, 255, 255, 0.13)',
-      borderTop: '2px solid #FFB020',
-      boxShadow: '0 12px 32px rgba(0, 0, 0, 0.72)',
-      borderRadius: '8px',
+      background: `linear-gradient(180deg, rgba(11, 13, 18, ${Math.min(
+        0.96,
+        appearance.bgOpacity
+      )}), rgba(7, 9, 13, ${Math.min(0.98, appearance.bgOpacity + 0.05)}))`,
+      border: '1px solid rgba(255, 255, 255, 0.12)',
+      borderTop: '2px solid #E5A95E',
+      boxShadow: '0 14px 34px rgba(0, 0, 0, 0.75)',
+      borderRadius: '10px',
       padding: '14px 24px'
     };
   })();
@@ -111,8 +118,7 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
             <span>جارٍ قراءة حوار اللعبة وترجمته...</span>
           ) : (
             <span>
-              جاهز للترجمة — اضغط <span className="mono-ltr">[Alt+R]</span> لتحديد منطقة الحوار ثم{' '}
-              <span className="mono-ltr">[Alt+Q]</span>
+              جاهز للترجمة — اضغط <span className="mono-ltr">[{selectRegionHotkey}]</span> لتحديد مكان الحوار وستبدأ الترجمة تلقائياً
             </span>
           )}
         </div>
@@ -154,17 +160,21 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
         </div>
       )}
 
-      {/* Subtle Live Telemetry Dot when next line is stabilizing/translating — zero layout shift */}
+      {/* Static telemetry dot on live overlay (zero 60fps DWM compositing churn over games) */}
       {isBusy && (
         <span
           title="جارٍ تحديث السطر الجديد..."
-          className="live-dot"
+          className={isPreviewStage ? 'live-dot' : undefined}
           style={{
             position: 'absolute',
             top: '10px',
             left: '12px',
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            display: 'inline-block',
             background:
-              overlayState.status === 'translating' ? '#FF5500' : '#FFB020'
+              overlayState.status === 'translating' ? '#E28D65' : '#E5A95E'
           }}
         />
       )}
@@ -192,15 +202,15 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
               background:
                 appearance.theme === 'pure_outline'
                   ? 'transparent'
-                  : 'rgba(255, 176, 32, 0.16)',
+                  : 'rgba(229, 169, 94, 0.15)',
               border:
                 appearance.theme === 'pure_outline'
                   ? 'none'
-                  : '1px solid rgba(255, 176, 32, 0.42)',
+                  : '1px solid rgba(229, 169, 94, 0.4)',
               fontFamily: "'Changa', 'IBM Plex Sans Arabic', sans-serif",
               fontSize: `${Math.max(14, Math.round(appearance.fontSizePx * 0.62))}px`,
               fontWeight: 700,
-              color: '#FFB020',
+              color: '#E5A95E',
               paintOrder: 'stroke fill',
               WebkitTextStroke:
                 appearance.theme === 'pure_outline' ? '3px #050608' : '0px',
@@ -268,7 +278,7 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
                 padding: '5px 12px',
                 borderRadius: '5px',
                 background: 'rgba(255, 255, 255, 0.06)',
-                borderRight: '3px solid #FFB020'
+                borderRight: '3px solid #E5A95E'
               }}
             >
               <span
@@ -276,7 +286,7 @@ export const SubtitleRendererCard: React.FC<SubtitleRendererCardProps> = ({
                 style={{
                   fontSize: '13px',
                   fontWeight: 700,
-                  color: '#FFB020',
+                  color: '#E5A95E',
                   minWidth: '24px'
                 }}
               >

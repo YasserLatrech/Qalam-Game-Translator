@@ -1,92 +1,121 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { FREE_PROFILE_LIMIT, hasProEntitlement } from '../../../shared/monetization';
 import type { RuntimeSnapshot } from '../../../shared/types';
 import { useQalamActions } from '../../hooks/useQalamActions';
 import { useVoiceMasteringPlayer } from '../../hooks/useVoiceMasteringPlayer';
+import { resolveFriendlyEngineDisplay } from '../../utils/friendlyLabels';
 import { AdvancedSettingsModal } from './components/AdvancedSettingsModal';
 import { DeckTopBar } from './components/DeckTopBar';
-import {
-  EngineSummaryCard,
-  type AdvancedModalTab
-} from './components/EngineSummaryCard';
+import { GameSetupCard, type AdvancedModalTab } from './components/GameSetupCard';
 import { PreviewStagePanel } from './components/PreviewStagePanel';
 import { QuickControlPanel } from './components/QuickControlPanel';
+import { QuickStartStrip } from './components/QuickStartStrip';
 import { VoiceStudioPanel } from './components/VoiceStudioPanel';
 
 interface ControlDeckViewProps {
   snapshot: RuntimeSnapshot;
 }
 
-function resolveActiveEngineLabel(snapshot: RuntimeSnapshot): string {
-  const { settings, openGptStatus } = snapshot;
-  if (settings.activeProvider === 'open_gpt') {
-    return openGptStatus?.activeTierLabel ?? 'GPT الذكي المفتوح';
-  }
-  if (
-    settings.activeProvider === 'gemini' &&
-    !settings.credentials.geminiApiKey.trim()
-  ) {
-    return openGptStatus?.activeTierLabel ?? 'GPT الذكي المفتوح';
-  }
-  return settings.activeProvider;
-}
-
 /**
- * Primary desktop Control Deck composing a fixed 56px top bar, a full-width
- * command strip, a 2-column Bento workbench (Subtitle Preview + Voice/Engine Studio),
- * and a modular Advanced Settings modal.
+ * Primary desktop Control Deck designed for zero-dev-background Arabic gamers:
+ * clean top bar, auto-collapsing 3-step guide, primary action strip, 2-column Bento studio,
+ * and progressive-disclosure Settings & Support modal.
  */
 export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) => {
-  const { settings, isAutoWatching, overlayState, history, lastCaptureDataUrl, openGptStatus } =
-    snapshot;
+  const {
+    settings,
+    isAutoWatching,
+    overlayState,
+    history,
+    lastCaptureDataUrl,
+    openGptStatus,
+    monetization,
+    hotkeyConflicts
+  } = snapshot;
 
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [advancedTab, setAdvancedTab] = useState<AdvancedModalTab>('providers');
-
-  const { isSpeaking } = useVoiceMasteringPlayer();
-  const actions = useQalamActions(settings, overlayState, isSpeaking);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<AdvancedModalTab>('quality');
+  const [guideForceOpen, setGuideForceOpen] = useState(false);
+  const [isWindowHidden, setIsWindowHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false
+  );
 
   useEffect(() => {
-    if (!advancedOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setAdvancedOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [advancedOpen]);
+    const onVisibility = () => setIsWindowHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   const openModalTab = (tab: AdvancedModalTab) => {
-    setAdvancedTab(tab);
-    setAdvancedOpen(true);
+    setModalTab(tab);
+    setModalOpen(true);
   };
 
-  const uiZoom = Math.max(0.9, Math.min(1.6, settings.appearance.uiZoom ?? 1.25));
+  const { isSpeaking } = useVoiceMasteringPlayer();
+  const actions = useQalamActions(settings, overlayState, isSpeaking, () => {
+    openModalTab('support');
+  });
+  const liveSettings = actions.effectiveSettings;
+
+  const uiZoom = Math.max(0.85, Math.min(1.6, liveSettings.appearance.uiZoom ?? 1.0));
   const zoomPercent = Math.round(uiZoom * 100);
-  const engineLabel = resolveActiveEngineLabel(snapshot);
+  const engineDisplay = resolveFriendlyEngineDisplay({
+    ...snapshot,
+    settings: liveSettings
+  });
+  const isProActive = hasProEntitlement(liveSettings.license);
+  const showQuickStart =
+    guideForceOpen || (!liveSettings.captureRegion && !liveSettings.onboardingDismissed);
+
+  const handleDismissGuide = () => {
+    setGuideForceOpen(false);
+    if (!liveSettings.onboardingDismissed) {
+      void actions.patchSettings({ onboardingDismissed: true });
+    }
+  };
 
   return (
     <div
       dir="rtl"
-      className="deck-shell"
-      style={{
-        zoom: uiZoom,
-        width: `${100 / uiZoom}vw`,
-        height: `${100 / uiZoom}vh`
-      }}
+      className={`deck-shell ${isWindowHidden ? 'window-hidden' : ''}`}
+      style={
+        uiZoom === 1
+          ? { width: '100vw', height: '100vh' }
+          : {
+              zoom: uiZoom,
+              width: `${100 / uiZoom}vw`,
+              height: `${100 / uiZoom}vh`
+            }
+      }
     >
       <DeckTopBar
         isAutoWatching={isAutoWatching}
-        engineLabel={engineLabel}
+        engineChipLabel={engineDisplay.chipLabel}
+        isProActive={isProActive}
+        hasLiveStoreLinks={Boolean(
+          monetization?.isSupportConfigured ||
+            monetization?.isCheckoutConfigured ||
+            monetization?.isCloudPassConfigured ||
+            monetization?.isLicenseStoreConfigured
+        )}
+        guideVisible={showQuickStart}
         zoomPercent={zoomPercent}
         onAdjustZoom={actions.adjustUiZoom}
         onResetZoom={actions.resetUiZoom}
-        onOpenProviders={() => openModalTab('providers')}
-        onOpenAdvanced={() => setAdvancedOpen(true)}
+        onToggleGuide={() => {
+          if (showQuickStart) {
+            handleDismissGuide();
+          } else {
+            setGuideForceOpen(true);
+          }
+        }}
+        onOpenQuality={() => openModalTab('quality')}
+        onOpenSupport={() => openModalTab('support')}
+        onOpenSettings={() => setModalOpen(true)}
       />
 
-      {actions.statusBanner && (
+      {!modalOpen && actions.statusBanner && (
         <div
           className={`deck-toast ${
             actions.statusBanner.kind === 'ok' ? 'deck-toast--ok' : 'deck-toast--err'
@@ -106,41 +135,59 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
 
       <main className="deck-main">
         <div className="deck-workbench">
+          {showQuickStart && (
+            <QuickStartStrip
+              hasCaptureRegion={Boolean(liveSettings.captureRegion)}
+              overlayLockHotkey={liveSettings.hotkeys.toggleOverlayLock}
+              onDismiss={handleDismissGuide}
+              onSelectRegion={() => void actions.handleOpenRegionSelector()}
+            />
+          )}
+
           <QuickControlPanel
-            captureRegion={settings.captureRegion}
-            hotkeys={settings.hotkeys}
+            captureRegion={liveSettings.captureRegion}
+            hotkeys={liveSettings.hotkeys}
             isAutoWatching={isAutoWatching}
-            overlayLocked={settings.overlayLocked}
-            overlayVisible={settings.overlayVisible}
-            onSelectRegion={() => void window.qalamApi.openRegionSelector()}
+            overlayLocked={liveSettings.overlayLocked}
+            overlayVisible={liveSettings.overlayVisible}
+            lastLatencyMs={overlayState.current?.latencyMs ?? null}
+            onSelectRegion={() => void actions.handleOpenRegionSelector()}
             onTranslateNow={() => void actions.handleTranslateNow()}
-            onToggleAutoWatch={() => void window.qalamApi.toggleAutoWatch()}
-            onToggleOverlayLock={() => void window.qalamApi.toggleOverlayLock()}
-            onToggleOverlayVisibility={() => void window.qalamApi.toggleOverlayVisibility()}
+            onToggleAutoWatch={() => void actions.handleToggleAutoWatch()}
+            onToggleOverlayLock={() => void actions.handleToggleOverlayLock()}
+            onToggleOverlayVisibility={() => void actions.handleToggleOverlayVisibility()}
+            onMinimizeForPlay={() => void actions.handleMinimizeForPlay()}
           />
 
           <div className="deck-bento-grid">
             <PreviewStagePanel
-              settings={settings}
+              settings={liveSettings}
               overlayState={overlayState}
               onPatchSettings={(patch) => void actions.patchSettings(patch)}
               onAdjustFontSize={actions.adjustSubtitleFontSize}
+              onSetFontSize={actions.setSubtitleFontSize}
               onCycleSample={() => void actions.handleCycleSample()}
             />
 
             <div className="deck-side-stack">
               <VoiceStudioPanel
-                settings={settings}
+                settings={liveSettings}
                 isSpeaking={isSpeaking}
                 isPreviewingVoice={actions.isPreviewingVoice}
                 onPatchSettings={(patch) => void actions.patchSettings(patch)}
+                onSetVolume={actions.setVoiceVolume}
+                onSetRate={actions.setVoiceRate}
                 onPreviewOrStop={() => void actions.handlePreviewOrStopVoice()}
               />
 
-              <EngineSummaryCard
-                settings={settings}
-                engineLabel={engineLabel}
+              <GameSetupCard
+                settings={liveSettings}
                 historyCount={history.length}
+                freeProfileLimit={monetization?.freeProfileLimit ?? FREE_PROFILE_LIMIT}
+                onPatchSettings={(patch) => void actions.patchSettings(patch)}
+                onSaveProfile={actions.handleSaveProfile}
+                onLoadProfile={(id) => void actions.handleLoadProfile(id)}
+                onDeleteProfile={(id) => void actions.handleDeleteProfile(id)}
                 onOpenTab={openModalTab}
               />
             </div>
@@ -149,17 +196,30 @@ export const ControlDeckView: React.FC<ControlDeckViewProps> = ({ snapshot }) =>
       </main>
 
       <AdvancedSettingsModal
-        isOpen={advancedOpen}
-        activeTab={advancedTab}
-        settings={settings}
+        isOpen={modalOpen}
+        activeTab={modalTab}
+        settings={liveSettings}
         openGptStatus={openGptStatus}
+        monetization={monetization}
+        hotkeyConflicts={hotkeyConflicts}
         history={history}
         lastCaptureDataUrl={lastCaptureDataUrl}
         isTestingConn={actions.isTestingConn}
-        onClose={() => setAdvancedOpen(false)}
-        onChangeTab={setAdvancedTab}
+        isActivatingLicense={actions.isActivatingLicense}
+        statusBanner={actions.statusBanner}
+        onDismissStatusBanner={actions.dismissStatusBanner}
+        onClose={() => setModalOpen(false)}
+        onChangeTab={setModalTab}
         onPatchSettings={(patch) => void actions.patchSettings(patch)}
         onTestConnection={() => void actions.handleTestConnection()}
+        onClearHistory={() => void actions.handleClearHistory()}
+        onExportHistory={(fmt) => void actions.handleExportHistory(fmt)}
+        onExportGlossary={() => void actions.handleExportGlossary()}
+        onImportGlossary={() => void actions.handleImportGlossary()}
+        onActivateLicense={actions.handleActivateLicense}
+        onDeactivateLicense={() => void actions.handleDeactivateLicense()}
+        onOpenExternal={(url) => void actions.handleOpenExternal(url)}
+        onResetHotkeys={() => void actions.handleResetHotkeys()}
       />
     </div>
   );

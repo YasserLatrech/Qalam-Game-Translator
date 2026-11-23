@@ -3,6 +3,7 @@ import React from 'react';
 interface ToggleSwitchProps {
   checked: boolean;
   label: string;
+  size?: 'md' | 'sm';
   onToggle: () => void;
 }
 
@@ -12,6 +13,7 @@ interface ToggleSwitchProps {
 export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   checked,
   label,
+  size = 'md',
   onToggle
 }) => (
   <button
@@ -19,7 +21,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
     role="switch"
     aria-checked={checked}
     aria-label={label}
-    className={`ag-switch ${checked ? 'checked' : ''}`}
+    className={`ag-switch ${size === 'sm' ? 'ag-switch--sm' : ''} ${checked ? 'checked' : ''}`}
     onClick={onToggle}
   >
     <span className="ag-switch-thumb" />

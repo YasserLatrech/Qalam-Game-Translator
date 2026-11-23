@@ -62,7 +62,8 @@ function joinDialogueLinesCleanly(lines: string[]): string {
 function normalizeOcrLineQuirks(line: string): string {
   const fixedBrackets = line
     .trim()
-    .replace(/\[([A-Z0-9+]{1,4})[Il|](?=\s|[.,!?:;]|$)/g, '[$1]');
+    .replace(/\[([A-Z0-9+]{1,4})[Il|](?=\s|[.,!?:;]|$)/g, '[$1]')
+    .replace(/\((RB|LB|RT|LT|RS|LS)[Il|](?=\s|[.,!?:;]|$)/g, '[$1]');
   return repairOcrPunctuationAndSpacing(fixedBrackets);
 }
 
