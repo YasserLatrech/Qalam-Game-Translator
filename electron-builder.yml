@@ -35,6 +35,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Qalam
+  uninstallDisplayName: Qalam HUD — Game Screen Dialogue Translator
   artifactName: Qalam-Setup-${version}.exe
 
 portable:

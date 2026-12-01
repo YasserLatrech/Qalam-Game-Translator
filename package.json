@@ -20,9 +20,22 @@
     "ocr",
     "ai-vision",
     "hud-overlay",
-    "electron"
+    "electron",
+    "windows",
+    "tts"
   ],
-  "author": "Qalam Studio",
+  "homepage": "https://github.com/YasserLatrech/Qalam-Game-Translator#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YasserLatrech/Qalam-Game-Translator.git"
+  },
+  "bugs": {
+    "url": "https://github.com/YasserLatrech/Qalam-Game-Translator/issues"
+  },
+  "author": {
+    "name": "Yasser Latrech",
+    "url": "https://github.com/YasserLatrech"
+  },
   "license": "MIT",
   "dependencies": {
     "lucide-react": "^1.72.0",

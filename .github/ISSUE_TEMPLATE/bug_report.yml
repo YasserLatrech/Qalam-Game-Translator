@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a problem with Qalam HUD
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: input
+    id: version
+    attributes:
+      label: Qalam Version & Edition
+      placeholder: "e.g., v1.0.0 (Setup Installer or Portable .exe)"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game & Display Mode
+      placeholder: "e.g., The Witcher 3 — Borderless Windowed (1920x1080, 100% DPI)"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Translation Mode / Engine
+      options:
+        - Instant Free Mode (No API Key)
+        - Google Gemini Vision
+        - Groq (Llama 4 Vision)
+        - OpenAI
+        - OpenRouter
+        - DeepSeek
+        - Ollama (Local / Cloud)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Qalam and select region with Alt+R
+        2. Enable Auto-Watch (Alt+W)
+        3. ...
+    validations:
+      required: true

@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement, game lexicon addition, or new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to improve or add?
+      description: Describe the feature and how it helps while playing games.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional context or examples
+      description: Screenshots, game dialogue examples, or UI ideas (optional).
+    validations:
+      required: false
