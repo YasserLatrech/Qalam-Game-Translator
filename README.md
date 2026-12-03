@@ -25,8 +25,8 @@ No coding, no Python setup, and **no API key required** to get started. Qalam wo
 
 | Edition | File | Best For | Direct Download |
 | :--- | :--- | :--- | :--- |
-| **Windows Installer** *(Recommended)* | `Qalam-Setup-1.0.0.exe` | One-click setup with Desktop & Start Menu shortcuts and clean uninstall | **[Download Installer](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.0.exe)** |
-| **Portable Edition** | `Qalam-Portable-1.0.0.exe` | Zero-install standalone `.exe` — run directly from any folder or USB drive | **[Download Portable](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.0.exe)** |
+| **Windows Installer** *(Recommended)* | `Qalam-Setup-1.0.1.exe` | One-click setup with Desktop & Start Menu shortcuts and clean uninstall | **[Download Installer](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.1.exe)** |
+| **Portable Edition** | `Qalam-Portable-1.0.1.exe` | Zero-install standalone `.exe` — run directly from any folder or USB drive | **[Download Portable](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.1.exe)** |
 
 > **All releases & SHA-256 checksums:** [GitHub Releases](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest)
 >
@@ -42,7 +42,7 @@ No coding, no Python setup, and **no API key required** to get started. Qalam wo
 
 ### Quick Start (3 Steps)
 
-1. **Install or Run Qalam** — Download [`Qalam-Setup-1.0.0.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.0.exe) (or the [Portable `.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.0.exe)) and open it. Instant Free Mode works right away without creating an account.
+1. **Install or Run Qalam** — Download [`Qalam-Setup-1.0.1.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.1.exe) (or the [Portable `.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.1.exe)) and open it. Instant Free Mode works right away without creating an account.
 2. **Set Your Game to Borderless Windowed** — In your game's display settings, choose **Borderless Windowed** (or Windowed) so the subtitle overlay floats smoothly on top.
 3. **Select the Dialogue Box (`Alt + R`)** — Press **`Alt + R`** (or click **تحديد الحوار**), drag a rectangle around the game's subtitle area once, and Qalam immediately starts translating and speaking dialogue as it appears.
 
@@ -117,7 +117,7 @@ Qalam-Game-Translator/
 │   ├── preload/                     # Context-isolated IPC bridge
 │   ├── renderer/                    # React 19 + Vite UI (ControlDeck, Overlay, RegionSelector)
 │   └── shared/                      # Zod schemas, shared types, monetization/license config
-├── tests/                           # Vitest unit & integration test suite (69 tests)
+├── tests/                           # Vitest unit & integration test suite (72 tests)
 └── electron-builder.yml             # Windows NSIS Installer & Portable .exe packaging config
 ```
 
@@ -178,14 +178,14 @@ Before packaging custom builds, optional HTTPS URLs and license store IDs can be
 
 | النسخة | اسم الملف | الوصف | رابط التحميل |
 | :--- | :--- | :--- | :--- |
-| **المثبّت الرسمي** *(مُوصى به)* | `Qalam-Setup-1.0.0.exe` | تثبيت بنقرة مزدوجة مع اختصار على سطح المكتب وقائمة ابدأ | **[تحميل المثبّت (.exe)](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.0.exe)** |
-| **النسخة المحمولة** | `Qalam-Portable-1.0.0.exe` | تعمل مباشرة بدون تثبيت من أي مجلد أو فلاشة USB | **[تحميل المحمولة (.exe)](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.0.exe)** |
+| **المثبّت الرسمي** *(مُوصى به)* | `Qalam-Setup-1.0.1.exe` | تثبيت بنقرة مزدوجة مع اختصار على سطح المكتب وقائمة ابدأ | **[تحميل المثبّت (.exe)](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.1.exe)** |
+| **النسخة المحمولة** | `Qalam-Portable-1.0.1.exe` | تعمل مباشرة بدون تثبيت من أي مجلد أو فلاشة USB | **[تحميل المحمولة (.exe)](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Portable-1.0.1.exe)** |
 
 > **تنبيه Windows SmartScreen:** لأن البرنامج مشروع مفتوح المصدر بدون شهادة توقيع تجارية مدفوعة، قد يعرض Windows رسالة حماية عند التشغيل الأول. اضغط **معلومات إضافية (More info) ← التشغيل على أي حال (Run anyway)**، ويمكنك دائماً التحقق من بصمة الملف عبر `SHA256SUMS.txt` أو بناء البرنامج بنفسك من الكود المصدري.
 
 ### التشغيل في 3 خطوات بسيطة
 
-1. **التنزيل والتشغيل:** حمّل [`Qalam-Setup-1.0.0.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.0.exe) وشغّله. يعمل البرنامج فوراً مجاناً بدون أي حساب أو مفتاح (`الوضع المجاني الفوري`).
+1. **التنزيل والتشغيل:** حمّل [`Qalam-Setup-1.0.1.exe`](https://github.com/YasserLatrech/Qalam-Game-Translator/releases/latest/download/Qalam-Setup-1.0.1.exe) وشغّله. يعمل البرنامج فوراً مجاناً بدون أي حساب أو مفتاح (`الوضع المجاني الفوري`).
 2. **ضبط شاشة اللعبة:** من إعدادات الفيديو داخل لعبتك اختر وضع **نافذة بلا حدود (`Borderless Windowed`)** ليطفو شريط الترجمة فوق اللعبة بسلاسة.
 3. **تحديد مكان الحوار (`Alt + R`):** اضغط **«تحديد الحوار»** وارسم مربعاً بالماوس حول صندوق الكلام مرّة واحدة، لتبدأ المراقبة التلقائية والقراءة الصوتية العربية مباشرةً.
 

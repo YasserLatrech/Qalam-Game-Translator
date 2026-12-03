@@ -27,6 +27,23 @@ export function repairOcrPunctuationAndSpacing(raw: string): string {
   let out = raw
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
+    // Repair stray OCR spaces inside English & French contractions ("don 't", "can' t", "I 'm", "qu 'on", "l 'aube")
+    .replace(/\b([A-Za-zÀ-ÿ]+)\s+'\s*(t|s|re|ve|ll|d|m)\b/gi, "$1'$2")
+    .replace(/\b([A-Za-zÀ-ÿ]+)'\s+(t|s|re|ve|ll|d|m)\b/gi, "$1'$2")
+    .replace(/\b(qu|l|d|n|c|j|m|t|s)\s+'\s*([a-zà-ÿ])/gi, "$1'$2")
+    .replace(/\b(qu|l|d|n|c|j|m|t|s)'\s+([a-zà-ÿ])/gi, "$1'$2")
+    // Repair WinRT OCR misreads of "I'm", "I'll", "I've", "I'd" as "l'm" / "|'m"
+    .replace(/(?<![A-Za-zÀ-ÿ])[l|]\s*'\s*(m|ll|ve|d)\b/g, "I'$1")
+    // Strip stray OCR box-border pipe artifacts at line edges (recovering "| don't" -> "I don't")
+    .replace(/^\s*\|+\s*(?=[A-Za-zÀ-ÿ0-9"'(\[])/g, (m, _off, full) => {
+      const after = String(full).slice(m.length);
+      return /^(?:don't|do|did|didn't|think|know|am|was|will|won't|can|can't|could|couldn't|would|wouldn't|have|haven't|had|need|want|must|should|see|hear|feel|just|never|always|still|really|guess|swear|promise|hate|love|mean|hope|wish|believe|thought|knew|saw|heard|told|said)\b/i.test(
+        after
+      )
+        ? 'I '
+        : '';
+    })
+    .replace(/\s*\|+\s*$/g, '')
     .replace(/[…‥]+/g, '...')
     .replace(/(?:[.,]\s*){2,}\./g, '...')
     .replace(/\.{2,}/g, '...')

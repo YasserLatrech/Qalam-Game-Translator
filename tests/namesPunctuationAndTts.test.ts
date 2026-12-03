@@ -178,4 +178,32 @@ describe('Proper Names, Punctuation Repair & Feminine TTS Prep', () => {
       'She left the city forever.'
     );
   });
+
+  it('repairs OCR contraction spacing, pipe/l pronoun misreads, and RPG combat/idiom calques', () => {
+    expect(repairOcrPunctuationAndSpacing("| don 't think l'm ready for this |")).toBe(
+      "I don't think I'm ready for this"
+    );
+    expect(repairOcrPunctuationAndSpacing("l'll show you why we can' t stop now.")).toBe(
+      "I'll show you why we can't stop now."
+    );
+    expect(repairOcrPunctuationAndSpacing("| Stay behind the gate!")).toBe(
+      'Stay behind the gate!'
+    );
+
+    expect(
+      rewriteEnglishGameIdiomsForTranslation(
+        'Keep your silver blade drawn before it lunges from the mist!'
+      )
+    ).toBe('Keep your silver blade unsheathed before it pounces out of the mist!');
+    expect(
+      rewriteEnglishGameIdiomsForTranslation("We're barely holding it together as it is.")
+    ).toBe("We're barely staying composed as it is.");
+
+    expect(polishArabicGameTranslation('أبقِ نصلك الفضي مرسومًا يا تريل بليزر!')).toBe(
+      'أبقِ نصلك الفضي مسلولاً يا الرائد!'
+    );
+    expect(polishArabicGameTranslation('يتسبب في ضرر حريق بنسبة +30%')).toBe(
+      'يتسبب في ضرر ناري بنسبة +30%'
+    );
+  });
 });

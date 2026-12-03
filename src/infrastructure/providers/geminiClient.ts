@@ -10,7 +10,7 @@ export interface GeminiCallResult {
 interface GeminiEnvelope {
   candidates?: Array<{
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{ text?: string; thought?: boolean }>;
     };
   }>;
   error?: {
@@ -36,6 +36,7 @@ export async function callGeminiGenerateContent(params: {
     model
   )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const fetchFn = params.fetchImpl ?? fetch;
+  const disableFlashThinking = /^gemini-2\.5-flash/i.test(model);
 
   try {
     const response = await fetchFn(url, {
@@ -46,7 +47,8 @@ export async function callGeminiGenerateContent(params: {
         contents: [{ role: 'user', parts: params.parts }],
         generationConfig: {
           temperature: params.temperature,
-          responseMimeType: 'application/json'
+          responseMimeType: 'application/json',
+          ...(disableFlashThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
         }
       }),
       signal: AbortSignal.timeout(params.timeoutMs)
@@ -70,7 +72,8 @@ export async function callGeminiGenerateContent(params: {
 
     const content =
       data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text ?? '')
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text ?? '')
         .join('\n')
         .trim() ?? '';
     if (!content) {

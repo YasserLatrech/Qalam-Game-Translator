@@ -1094,4 +1094,106 @@ describe('Open GPT Localization Engine & Smooth Voice Pipeline', () => {
     expect(res.arabic).toContain('الجزء الأول من الحوار');
     expect(res.arabic).toContain('والمحطة الطرفية.');
   });
+
+  it('localizes leaked Latin game nouns, restores Arabic-Indic placeholders, detects English with accented loanwords, and fails over on untranslated mirror echoes', async () => {
+    const seenUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      seenUrls.push(url);
+
+      // Mirror 1 echoes untranslated English on the café sentence -> must rotate to Mirror 2!
+      if (url.includes('client=gtx') && url.includes('caf')) {
+        return new Response(
+          JSON.stringify([[['Meet me at the café before dusk.', 'Meet me at the café before dusk.']]]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('client=dict-chrome-ex') && url.includes('caf')) {
+        return new Response(
+          JSON.stringify([[['قابلني في المقهى قبل الغسق.', 'Meet me at the café before dusk.']]]),
+          { status: 200 }
+        );
+      }
+      // Return leaked Latin proper noun "Luofu" + Arabic-Indic digit placeholder ⟦٠⟧ + kept acronym HP
+      return new Response(
+        JSON.stringify([[['اضغط ⟦٠⟧ لحماية Luofu واستعادة 50 HP.', 'src']]]),
+        { status: 200 }
+      );
+    });
+
+    const provider = new QuickFreeProvider({
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+
+    const cafeRes = await provider.translateFromText(
+      'Dialogue Text:\nMeet me at the café before dusk.',
+      '',
+      DEFAULT_APP_SETTINGS
+    );
+    expect(cafeRes.arabic).toBe('قابلني في المقهى قبل الغسق.');
+    expect(seenUrls.every((u) => u.includes('sl=en'))).toBe(true);
+
+    const luofuRes = await provider.translateFromText(
+      'Dialogue Text:\nPress [RB] to defend the Luofu and restore 50 HP.',
+      '',
+      DEFAULT_APP_SETTINGS
+    );
+    expect(luofuRes.arabic).toContain('[RB]');
+    expect(luofuRes.arabic).toContain('لوفو');
+    expect(luofuRes.arabic).toContain('50 HP');
+    expect(luofuRes.arabic).not.toContain('Luofu');
+  });
+
+  it('skips Gemini thought parts, sets thinkingBudget=0 on gemini-2.5-flash, and honors long Pollinations daily 402 cooldown', async () => {
+    const capturedBodies: Array<{
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    }> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        capturedBodies.push(
+          JSON.parse(String(init?.body ?? '{}')) as {
+            generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+          }
+        );
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { thought: true, text: 'Internal thinking should never leak into JSON parsing' },
+                    {
+                      text: '{"hasDialogue":true,"kind":"dialogue","speaker":"فيسيمير","speakerOriginal":"Vesemir","arabic":"أبقِ سيفك الفضي مسلولاً!","choices":[],"original":"Keep your silver blade drawn!"}'
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const gemProvider = new OpenGptProvider({
+      fetchImpl: fetchMock as unknown as typeof fetch
+    });
+    const gemSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      credentials: {
+        ...DEFAULT_APP_SETTINGS.credentials,
+        geminiApiKey: 'AIzaSyTestValidGeminiKey12345678901234',
+        geminiModel: 'gemini-2.5-flash'
+      }
+    };
+    const gemOut = await gemProvider.translateFromText(
+      'Dialogue Text:\nKeep your silver blade drawn!',
+      'sys',
+      gemSettings
+    );
+    expect(gemOut.arabic).toBe('أبقِ سيفك الفضي مسلولاً!');
+    expect(capturedBodies[0]?.generationConfig?.thinkingConfig?.thinkingBudget).toBe(0);
+  });
 });

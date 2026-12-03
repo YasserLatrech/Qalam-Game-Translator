@@ -256,6 +256,58 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const FRENCH_STRONG_WORD_RX =
+  /\b(?:c'est|qu'|l'|d'|n'|je|tu|nous|vous|cette|mais|avec|pour|dans|très|être|avoir|crois|vraiment|toujours|jamais|avant|après|encore|rien|tout|suis|sommes|êtes|sont|peux|dois|vais)\b/i;
+
+const NON_EN_FR_SCRIPT_RX = /[\u3040-\u30ff\u4e00-\u9faf\uAC00-\uD7AF\u0400-\u04FF¿¡ñÑßäöüÄÖÜ]/;
+
+function detectFreeSourceLang(
+  text: string,
+  settingLang: AppSettings['sourceLanguage']
+): { googleLang: string; myMemoryLang: 'en' | 'fr' } {
+  if (settingLang === 'fr-FR') {
+    return { googleLang: 'fr', myMemoryLang: 'fr' };
+  }
+  if (settingLang === 'en-US') {
+    return { googleLang: 'en', myMemoryLang: 'en' };
+  }
+  if (NON_EN_FR_SCRIPT_RX.test(text)) {
+    return { googleLang: 'auto', myMemoryLang: 'en' };
+  }
+  const frAccentCount = (text.match(/[éèêàùçœîôÉÈÊÀÙÇŒÎÔ]/g) ?? []).length;
+  const looksFrench =
+    frAccentCount >= 2 || (frAccentCount >= 1 && FRENCH_STRONG_WORD_RX.test(text)) ||
+    (/\b(?:c'est|qu'|vous|nous|cette|très|vraiment|toujours|jamais)\b/i.test(text) &&
+      !/\b(?:the|and|with|this|that|you|are|have|from|what|where)\b/i.test(text));
+  if (looksFrench) {
+    return { googleLang: 'fr', myMemoryLang: 'fr' };
+  }
+  if (/[A-Za-z]{2,}/.test(text)) {
+    return { googleLang: 'en', myMemoryLang: 'en' };
+  }
+  return { googleLang: 'auto', myMemoryLang: 'en' };
+}
+
+function normalizeArabicIndicDigits(raw: string): string {
+  return raw.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+const PRESERVED_GAMING_LATIN_ACRONYMS = new Set([
+  'hp', 'mp', 'sp', 'xp', 'ep', 'dp', 'ap', 'lp', 'bp', 'lv', 'lvl', 'atk', 'def', 'spd',
+  'crit', 'fps', 'ms', 'npc', 'rpg', 'jrpg', 'ai', 'ui', 'ux', 'ok', 'id', 'uid', 'vr',
+  'pc', 'gpu', 'cpu', 'ram', 'vram', 'url', 'vip', 'dlc', 'pvp', 'pve', 'hud', 'usb',
+  'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'
+]);
+
+function isUntranslatedEcho(source: string, output: string): boolean {
+  const srcWords = source.match(/[A-Za-zÀ-ÿ]{2,}/g) ?? [];
+  if (srcWords.length < 2) return false;
+  if (/[\u0600-\u06FF]/.test(output)) return false;
+  const cleanSrc = source.replace(/[^A-Za-zÀ-ÿ]+/g, '').toLowerCase();
+  const cleanOut = output.replace(/[^A-Za-zÀ-ÿ]+/g, '').toLowerCase();
+  return cleanOut.length > 0 && cleanOut === cleanSrc;
+}
+
 /** Emergency offline/keyless neural MT fallback with proper-name & idiom preservation. */
 export class QuickFreeProvider implements AiTranslatorPort {
   public readonly id = 'quick_free' as const;
@@ -327,7 +379,11 @@ export class QuickFreeProvider implements AiTranslatorPort {
         }
 
         const raw: unknown = await res.json();
-        return parseGoogleTranslatePayload(raw, mirror.format);
+        const parsed = parseGoogleTranslatePayload(raw, mirror.format);
+        if (isUntranslatedEcho(chunkText, parsed)) {
+          throw new Error(`${mirror.slot} echoed untranslated text`);
+        }
+        return parsed;
       } catch (err) {
         lastError = err;
       }
@@ -540,25 +596,14 @@ export class QuickFreeProvider implements AiTranslatorPort {
       carrierSubstitutions.push({ carrierAr: chosen.ar, targetAr });
     }
 
-    const isFrenchText =
-      settings.sourceLanguage === 'fr-FR' || /[éèêàùçœîô]/i.test(masked);
-    const sourceLang =
-      settings.sourceLanguage === 'fr-FR'
-        ? 'fr'
-        : settings.sourceLanguage === 'en-US'
-          ? 'en'
-          : isFrenchText
-            ? 'fr'
-            : /[A-Za-z]{2,}/.test(masked)
-              ? 'en'
-              : 'auto';
+    const { googleLang, myMemoryLang } = detectFreeSourceLang(masked, settings.sourceLanguage);
 
     let translated = '';
     try {
-      translated = await this.translateViaGoogleMirrors(masked, sourceLang);
+      translated = await this.translateViaGoogleMirrors(masked, googleLang);
     } catch {
       try {
-        translated = await this.callMyMemoryFallback(masked, isFrenchText ? 'fr' : 'en');
+        translated = await this.callMyMemoryFallback(masked, myMemoryLang);
       } catch {
         throw new AppError(
           'Free translation endpoints unreachable',
@@ -575,8 +620,30 @@ export class QuickFreeProvider implements AiTranslatorPort {
       );
     }
 
-    translated = translated.replace(/[⟦【《]\s*(\d+)\s*[⟧】》]/g, (_, numStr: string) => {
-      return protectedTokens[Number.parseInt(numStr, 10)] ?? '';
+    // Localize any leaked untranslated Latin proper nouns (e.g. "Luofu", "Belobog", "Kaer Morhen")
+    // BEFORE restoring protected button tokens ([RB], [X]) so gamepad prompts stay intact.
+    if (/[\u0600-\u06FF]/.test(translated) && /[A-Za-z]{2,}/.test(translated)) {
+      translated = translated.replace(
+        /\b([A-ZÀ-Ý][A-Za-zÀ-ÿ'’-]{1,22}(?:\s+[A-ZÀ-Ý][A-Za-zÀ-ÿ'’-]{1,22})?)\b/g,
+        (fullMatch) => {
+          const lower = fullMatch.trim().toLowerCase();
+          if (PRESERVED_GAMING_LATIN_ACRONYMS.has(lower)) {
+            return fullMatch;
+          }
+          const glossHit = settings.glossary.find(
+            (g) => g.source.trim().toLowerCase() === lower
+          );
+          if (glossHit) return glossHit.target.trim();
+          if (SPEAKER_ROLE_ARABIC[lower]) return SPEAKER_ROLE_ARABIC[lower];
+          if (EXACT_PHONETIC_OVERRIDES[lower]) return EXACT_PHONETIC_OVERRIDES[lower];
+          return transliterateLatinNameToArabic(fullMatch);
+        }
+      );
+    }
+
+    translated = translated.replace(/[⟦【《]\s*([0-9٠-٩]+)\s*[⟧】》]/g, (_, numStr: string) => {
+      const idx = Number.parseInt(normalizeArabicIndicDigits(numStr), 10);
+      return protectedTokens[idx] ?? '';
     });
 
     return polishArabicGameTranslation(translated);

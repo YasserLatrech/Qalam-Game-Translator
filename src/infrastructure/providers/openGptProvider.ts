@@ -709,7 +709,17 @@ export class OpenGptProvider implements AiTranslatorPort {
 
     if (outcome.status === 402 || outcome.status === 429) {
       const retryMatch = outcome.errorBody?.match(/retry\s+after\s+(\d+)s/i);
-      const waitSec = retryMatch ? Math.max(15, Number.parseInt(retryMatch[1], 10) + 2) : 46;
+      const hourResetMatch = outcome.errorBody?.match(/in\s+(\d+)\s+hours?/i);
+      const isDailyLimit = /FREE_LIMIT|replies\s+a\s+day|daily\s+limit/i.test(
+        outcome.errorBody ?? ''
+      );
+      const waitSec = retryMatch
+        ? Math.max(15, Number.parseInt(retryMatch[1], 10) + 2)
+        : hourResetMatch
+          ? Math.min(4 * 3600, Math.max(1800, Number.parseInt(hourResetMatch[1], 10) * 3600))
+          : isDailyLimit
+            ? 3600
+            : 46;
       this.breaker.trip('pollinations', waitSec * 1000);
     }
     return null;

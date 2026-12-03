@@ -1,6 +1,6 @@
 {
   "name": "qalam-game-translator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "QALAM HUD — Real-time AI Game Screen Dialogue Translator with Studio-Grade Arabic Typography",
   "main": "dist-electron/main/index.js",
   "scripts": {

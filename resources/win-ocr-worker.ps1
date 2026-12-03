@@ -1,4 +1,4 @@
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+﻿[Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Add-Type -AssemblyName System.Drawing
@@ -308,12 +308,12 @@ public static class QalamOcrPrep {
   }
 
   private static void ComputeScaledTarget(int sw, int sh, out int tw, out int th) {
-    double scale = (sh < 140 && sw < 1400) ? 2.15 : (sh < 280 && sw < 1800) ? 1.85 : 1.4;
-    if (sw * scale > 1920.0) {
-      scale = Math.Max(1.0, 1920.0 / Math.Max(1, sw));
+    double scale = (sh < 140 && sw < 1400) ? 2.25 : (sh < 260 && sw < 1600) ? 2.0 : 1.5;
+    if (sw * scale > 2048.0) {
+      scale = Math.Max(1.0, 2048.0 / Math.Max(1, sw));
     }
-    if (sh * scale > 960.0) {
-      scale = Math.Min(scale, Math.Max(1.0, 960.0 / Math.Max(1, sh)));
+    if (sh * scale > 1024.0) {
+      scale = Math.Min(scale, Math.Max(1.0, 1024.0 / Math.Max(1, sh)));
     }
     tw = Math.Max(40, (int)Math.Round(sw * scale));
     th = Math.Max(40, (int)Math.Round(sh * scale));
@@ -330,9 +330,71 @@ public static class QalamOcrPrep {
     using (var g = Graphics.FromImage(outBmp))
     using (var ms = new MemoryStream()) {
       g.Clear(Color.Black);
-      g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+      g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+      g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
       g.DrawImage(src, pad, pad, tw, th);
       outBmp.Save(ms, ImageFormat.Bmp);
+      return ms.ToArray();
+    }
+  }
+
+  public static byte[] BuildBrightWhiteTextBmp(Bitmap src) {
+    int tw, th;
+    ComputeScaledTarget(src.Width, src.Height, out tw, out th);
+    int pad = 16;
+    int pw = tw + pad * 2;
+    int ph = th + pad * 2;
+
+    using (var canvas = new Bitmap(pw, ph, PixelFormat.Format24bppRgb))
+    using (var g = Graphics.FromImage(canvas))
+    using (var ms = new MemoryStream()) {
+      g.Clear(Color.White);
+      g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+      g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+      g.DrawImage(src, pad, pad, tw, th);
+
+      var rect = new Rectangle(pad, pad, tw, th);
+      var bd = canvas.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+      try {
+        int stride = bd.Stride;
+        int bufLen = stride * th;
+        EnsureScratch(bufLen, tw * th);
+        Marshal.Copy(bd.Scan0, _bufScratch, 0, bufLen);
+
+        for (int y = 0; y < th; y++) {
+          int row = y * stride;
+          for (int x = 0; x < tw; x++) {
+            int idx = row + x * 3;
+            int b = _bufScratch[idx], gr = _bufScratch[idx + 1], r = _bufScratch[idx + 2];
+            int maxC = Math.Max(r, Math.Max(gr, b));
+            int minC = Math.Min(r, Math.Min(gr, b));
+            int sat = maxC - minC;
+            int lum = (b * 29 + gr * 150 + r * 77) >> 8;
+
+            int ink = 0;
+            // Pure white / crisp light-cream subtitle core (rejects bright blue sky, pastel UI, and dark shadows)
+            if (lum >= 196 && sat <= 48) {
+              ink = (int)Math.Round((lum - 188) * 4.6);
+            } else if (r >= 205 && gr >= 165 && (r - b) >= 45 && lum >= 165 && sat <= 175) {
+              // Bright gold / amber RPG speaker nameplates & highlighted terms
+              ink = (int)Math.Round((lum - 158) * 3.8);
+            }
+
+            if (ink > 255) ink = 255;
+            if (ink < 0) ink = 0;
+            byte outVal = (byte)(255 - ink);
+            _bufScratch[idx] = outVal;
+            _bufScratch[idx + 1] = outVal;
+            _bufScratch[idx + 2] = outVal;
+          }
+        }
+
+        Marshal.Copy(_bufScratch, 0, bd.Scan0, bufLen);
+      } finally {
+        canvas.UnlockBits(bd);
+      }
+
+      canvas.Save(ms, ImageFormat.Bmp);
       return ms.ToArray();
     }
   }
@@ -644,20 +706,123 @@ function Count-AlnumChars([string]$s) {
   return ([regex]::Matches($s, '[A-Za-z0-9\u00C0-\u024F]')).Count
 }
 
+function Get-OcrQualityStats([string]$text) {
+  if ([string]::IsNullOrWhiteSpace($text)) {
+    return @{ score = -100; cleanWords = 0; cleanChars = 0; garbled = 0; isHighConfidence = $false }
+  }
+  $tokens = ($text -split '\s+') | Where-Object { $_ -ne '' }
+  $cleanWords = 0
+  $cleanChars = 0
+  $garbled = 0
+  $isolatedSingle = 0
+
+  foreach ($tok in $tokens) {
+    # Allow game button prompts like [RB], [X], [L1], (A)
+    if ($tok -match '^\[[A-Za-z0-9+/\-]{1,6}\][.,!?:;]?$') {
+      $cleanWords++
+      $cleanChars += 2
+      continue
+    }
+    # Flag unmatched brackets inside OCR tokens (e.g. "[RBI" or "silve(blade")
+    if (($tok.Contains('[') -and -not $tok.Contains(']')) -or ($tok.Contains(']') -and -not $tok.Contains('['))) {
+      $garbled++
+      continue
+    }
+    # Allow standalone numbers / percentages / currency like 2,500 or +30%
+    if ($tok -match '^[+\-]?\d[\d,.]*%?[.,!?:;]?$') {
+      $cleanWords++
+      $cleanChars += 2
+      continue
+    }
+    # Strip normal outer punctuation using pure ASCII + \uXXXX escapes (safe on PS 5.1 without BOM)
+    $core = $tok -replace '^["''\u201C\u2018\u00AB(\[\-\u2014\u2013]+|["''\u201D\u2019\u00BB)\]\.,!?;:\u2026\-\u2014\u2013]+$', ''
+    if ($core.Length -eq 0) {
+      if ($tok -match '[\u00B1\u00A7\u00A4\u00A6\u00AC\u00A8\u00AF\u00B4\u00B8\^~\\|`]' -or $tok.Length -ge 4) { $garbled++ }
+      continue
+    }
+    # Detect obvious OCR corruption: non-letter symbols inside words, mixed digits inside letters, or bizarre camel-case noise
+    if ($core -match '[^A-Za-z\u00C0-\u024F''\u2019\-]' -or $core -cmatch '[a-z][A-Z]{2,}' -or $core -cmatch '[A-Z][a-z]+[A-Z][a-z]*[A-Z]' -or $tok -match '[\u00B1\u00A7\u00A4\u00A6\u00AC\u00A8\u00AF\u00B4\u00B8]' -or ($core.Length -ge 3 -and $core -notmatch '[aeiouyAEIOUY\u00C0-\u024F]')) {
+      $garbled++
+      continue
+    }
+    if ($core.Length -eq 1) {
+      if ($core -cmatch '^(?:I|a|A|\u00E0|\u00C0|y|Y|\u00F4|\u00D4)$') {
+        $cleanWords++
+        $cleanChars += 1
+      } else {
+        $isolatedSingle++
+      }
+      continue
+    }
+    $cleanWords++
+    $cleanChars += $core.Length
+  }
+
+  $score = ($cleanChars * 3) + ($cleanWords * 5) - ($garbled * 30) - ($isolatedSingle * 10)
+  $isHighConfidence = ($cleanWords -ge 3 -and $cleanChars -ge 12 -and $garbled -eq 0 -and $isolatedSingle -eq 0)
+  return @{
+    score = $score
+    cleanWords = $cleanWords
+    cleanChars = $cleanChars
+    garbled = $garbled
+    isHighConfidence = $isHighConfidence
+  }
+}
+
+function Test-LooksFrenchText([string]$text) {
+  if ([string]::IsNullOrWhiteSpace($text)) { return $false }
+  return ($text -match "(?i)\b(?:c'est|qu'|l'|d'|n'|vous|nous|cette|mais|avec|pour|dans|tr[e\u00E8]s|[e\u00EA]tre|avant|toujours|jamais|vraiment|crois|r[e\u00E9]ussir)\b") -or ($text -match '[\u00E9\u00E8\u00EA\u00E0\u00F9\u00E7\u0153\u00EE\u00F4\u00C9\u00C8\u00CA\u00C0\u00D9\u00C7\u0152\u00CE\u00D4]')
+}
+
 function Invoke-SmartBitmapOcr([System.Drawing.Bitmap]$srcBmp, [string]$langTag) {
-  $adaptiveBytes = [QalamOcrPrep]::BuildAdaptiveContrastBmp($srcBmp)
-  $res = Invoke-WinRtOcrFromBytes $adaptiveBytes $langTag
-  $adaptiveBytes = $null
-  $adaptiveCount = Count-AlnumChars $res.text
-  if ($adaptiveCount -lt 4) {
-    $rawBytes = [QalamOcrPrep]::BuildRawUpscaledBmp($srcBmp)
-    $rawRes = Invoke-WinRtOcrFromBytes $rawBytes $langTag
-    $rawBytes = $null
-    if ((Count-AlnumChars $rawRes.text) -gt $adaptiveCount) {
-      return $rawRes
+  # Pass 1: Clean bicubic raw upscaling (sharpest for solid/translucent dark & light boxes, preserves thin 12-14pt strokes)
+  $bestBytes = [QalamOcrPrep]::BuildRawUpscaledBmp($srcBmp)
+  $bestRes = Invoke-WinRtOcrFromBytes $bestBytes $langTag
+  $bestStats = Get-OcrQualityStats $bestRes.text
+  $maybeMissingLine = ($srcBmp.Height -ge 110 -and $bestRes.lines.Count -le 1)
+
+  if (-not $bestStats.isHighConfidence -or $maybeMissingLine) {
+    # Pass 2: Bright white/gold subtitle isolation (excels on bright skies, snow, and busy colorful 3D backgrounds)
+    $whiteBytes = [QalamOcrPrep]::BuildBrightWhiteTextBmp($srcBmp)
+    $whiteRes = Invoke-WinRtOcrFromBytes $whiteBytes $langTag
+    $whiteStats = Get-OcrQualityStats $whiteRes.text
+    if ($whiteStats.score -gt $bestStats.score) {
+      $bestRes = $whiteRes
+      $bestStats = $whiteStats
+      $bestBytes = $whiteBytes
+    }
+    $whiteBytes = $null
+
+    if (-not $bestStats.isHighConfidence) {
+      # Pass 3: Adaptive local-backdrop contrast extraction (handles mid-contrast, parchment, and multi-line busy 3D boxes)
+      $adaptBytes = [QalamOcrPrep]::BuildAdaptiveContrastBmp($srcBmp)
+      $adaptRes = Invoke-WinRtOcrFromBytes $adaptBytes $langTag
+      $adaptStats = Get-OcrQualityStats $adaptRes.text
+      if ($adaptStats.score -gt $bestStats.score) {
+        $bestRes = $adaptRes
+        $bestStats = $adaptStats
+        $bestBytes = $adaptBytes
+      }
+      $adaptBytes = $null
     }
   }
-  return $res
+
+  # In auto mode, if recognized dialogue is clearly French and fr-FR OCR is installed, re-read with fr-FR to preserve accents (à, é, è, ç)
+  if (([string]::IsNullOrWhiteSpace($langTag) -or $langTag -eq 'auto') -and (Test-LooksFrenchText $bestRes.text)) {
+    try {
+      $frLang = New-Object Windows.Globalization.Language('fr-FR')
+      if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($frLang)) {
+        $frRes = Invoke-WinRtOcrFromBytes $bestBytes 'fr-FR'
+        $frStats = Get-OcrQualityStats $frRes.text
+        if ($frStats.score -ge $bestStats.score) {
+          $bestRes = $frRes
+        }
+      }
+    } catch {}
+  }
+
+  $bestBytes = $null
+  return $bestRes
 }
 
 # Pre-warm default English/Latin OCR dictionary immediately so the first game line takes ~30ms
